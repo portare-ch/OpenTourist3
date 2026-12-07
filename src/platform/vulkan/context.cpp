@@ -3,6 +3,7 @@
 #include <SDL3/SDL_vulkan.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -36,10 +37,47 @@ ImageAccess image_access(VkImageLayout layout, VkPipelineStageFlags2 samplingSta
                 VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
     case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
         return {samplingStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+    case VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ:
+        // A colour attachment that fragment shaders of the same pass also read.
+        return {VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+                VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT};
     default:
         // GENERAL includes images handed to the external FSR provider.
         return {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
     }
+}
+
+// Mesa 26.3.1: with RADV's hierarchical Z on RDNA 4, 16-pixel blocks of the picture change
+// between runs of the same frame. RADV reads RADV_DEBUG each time an instance is created.
+bool disable_radv_hiz(VkInstance instance)
+{
+    const char *choice=std::getenv("GT3PC_RADV_HIZ");
+    if(choice && strcmp(choice,"native")==0)return false;
+    const char *current=std::getenv("RADV_DEBUG");
+    std::string options=current ? current : "";
+    for(size_t at=0;at<options.size();){
+        const auto end=std::min(options.find(',',at),options.size());
+        if(options.compare(at,end-at,"nohiz")==0)return false;
+        at=end+1;
+    }
+    uint32_t count=0;
+    check(vkEnumeratePhysicalDevices(instance,&count,nullptr),"enumerate physical devices");
+    std::vector<VkPhysicalDevice> devices(count);
+    check(vkEnumeratePhysicalDevices(instance,&count,devices.data()),"enumerate physical devices");
+    devices.resize(count);
+    const bool affected=std::any_of(devices.begin(),devices.end(),[](VkPhysicalDevice device){
+        VkPhysicalDeviceProperties base;vkGetPhysicalDeviceProperties(device,&base);
+        if(base.apiVersion<VK_API_VERSION_1_4)return false;
+        VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};properties.pNext=&driver;
+        vkGetPhysicalDeviceProperties2(device,&properties);
+        return driver.driverID==VK_DRIVER_ID_MESA_RADV && strstr(base.deviceName,"RADV GFX12");
+    });
+    if(!affected)return false;
+    if(!options.empty())options+=',';
+    options+="nohiz";
+    return setenv("RADV_DEBUG",options.c_str(),1)==0;
 }
 }
 
@@ -104,6 +142,10 @@ void Context::init(SDL_Window *window,bool validation,bool vsync)
     instanceInfo.enabledLayerCount=(uint32_t)layers.size();instanceInfo.ppEnabledLayerNames=layers.data();
     if(validation)instanceInfo.pNext=&debugInfo;
     check(vkCreateInstance(&instanceInfo,nullptr,&instance_),"create Vulkan 1.4 instance");
+    if((hizDisabled_=disable_radv_hiz(instance_))){
+        vkDestroyInstance(instance_,nullptr);instance_=VK_NULL_HANDLE;
+        check(vkCreateInstance(&instanceInfo,nullptr,&instance_),"create Vulkan 1.4 instance");
+    }
     // The validation settings are part of instance creation, not messenger creation.
     debugInfo.pNext=nullptr;
     if(validation){
@@ -135,9 +177,12 @@ void Context::init(SDL_Window *window,bool validation,bool vsync)
     if(!features13.dynamicRendering || !features13.synchronization2 || !features12.timelineSemaphore || !features13.shaderDemoteToHelperInvocation)
         throw std::runtime_error("Vulkan dynamic rendering, synchronization2, timeline semaphores and shader demote are required");
     // Enable only the queried features used by this backend.
+    localRead_=features14.dynamicRenderingLocalRead && features.features.independentBlend;
+    VkPhysicalDeviceVulkan14Features enable14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
+    enable14.dynamicRenderingLocalRead=features14.dynamicRenderingLocalRead;
     VkPhysicalDeviceVulkan13Features enable13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     enable13.dynamicRendering=VK_TRUE;enable13.synchronization2=VK_TRUE;
-    enable13.shaderDemoteToHelperInvocation=VK_TRUE;
+    enable13.shaderDemoteToHelperInvocation=VK_TRUE;enable13.pNext=&enable14;
     VkPhysicalDeviceVulkan12Features enable12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     enable12.timelineSemaphore=VK_TRUE;enable12.pNext=&enable13;
     if(!features.features.dualSrcBlend || !features.features.geometryShader)

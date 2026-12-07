@@ -2,6 +2,18 @@
 
 The installed PAL launcher (`opentourist3-pal`) runs the optimized x86-64 Vulkan build. The v0.1.2 Linux x86-64 AppImage includes these renderer changes. The measurements below use the PAL disc on a Ryzen 7 9800X3D and Radeon RX 9070 XT, with a 3840×2160, 120 Hz KMS output.
 
+## Native 4K follow-up, 2026-12-06
+
+These two renderer changes are newer than the v0.1.2 AppImage and are on the `native-4k-performance` branch. They were measured at 3840×2160 with FSR off.
+
+**Render-pass restarts.** The cost at 4K was the number of render-pass restarts per frame, which fell from 150–1,640 to 47–119. With the driver's defaults all eleven replays averaged 118.3 to 120.0 fps against the 120 fps cap, from 84.4 to 120.0, and the slowest 100-tick window was 110.0 fps, from 72.1. The final picture matched the previous build byte for byte at 78 fixed ticks across 13 replays with `RADV_DEBUG=nohiz`. [Causes, table and verification](x64_port.md#native-4k-without-upscaling)
+
+**Hierarchical Z.** With Mesa 26.3.1's hierarchical Z on this GPU, 16-pixel blocks change between runs of the same frame in Tokyo and Tahiti Maze. The build before these changes does it too. The game now adds `nohiz` to `RADV_DEBUG` on RDNA 4 with RADV and logs that it did. `GT3PC_RADV_HIZ=native` keeps the driver's default. Builds before that commit still need `RADV_DEBUG=nohiz` in the environment for byte comparisons. The switch costs 0.2 to 3.7% GPU time over a replay and 6.3% in the heaviest shot. The replays now average 116.3 to 120.0 fps.
+
+The heaviest Seattle Circuit shot (ticks 700–899) runs at 107 to 110 fps with hierarchical Z off and 108 to 115 fps with it on. It issues about 6,400 model batches, and both GPU and CPU time are near 8 ms a frame.
+
+The scripts and captures are under `build/perf-4k/`. `bench.py` measures a replay, `parity4k.py` captures fixed ticks, and `verify_all.sh` and `verify_hiz.sh` repeat the two checks. The verified executable has SHA-256 `6c56c92c7bf6b930f826fa1698a5f7d1e1b6dcd02b697f1521510b721f5dd622` and is not installed.
+
 ## What changed
 
 - The slow Seattle shot spent most of its GPU time in the 3D scene. Restricting framebuffer copies to the screen area a model can touch reduced the average copied area from 770 million to 44 million pixels per frame. Uncertain projections retain the full copy. The raster scissor and clipping shaders still draw the original geometry.
