@@ -26,8 +26,8 @@ You need a **Vulkan 1.4 graphics driver** and either a **Wayland desktop** or an
 Download the **Linux x86-64 AppImage** from the [latest release](https://github.com/portare-ch/OpenTourist3/releases/latest). In your download folder, run the following, replacing the filename with the version you downloaded:
 
 ```sh
-chmod +x OpenTourist3-0.1.2-x86_64.AppImage
-./OpenTourist3-0.1.2-x86_64.AppImage --disc "/path/to/game.iso" --play
+chmod +x OpenTourist3-0.1.3-x86_64.AppImage
+./OpenTourist3-0.1.3-x86_64.AppImage --disc "/path/to/game.iso" --play
 ```
 
 Use a `.chd` path instead for a CHD image. After the first launch, run the AppImage without arguments. Keep the disc image at its registered path.

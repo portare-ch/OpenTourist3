@@ -1,10 +1,10 @@
 # Linux replay performance handoff
 
-The installed PAL launcher (`opentourist3-pal`) runs the optimized x86-64 Vulkan build. The v0.1.2 Linux x86-64 AppImage includes these renderer changes. The measurements below use the PAL disc on a Ryzen 7 9800X3D and Radeon RX 9070 XT, with a 3840×2160, 120 Hz KMS output.
+The installed PAL launcher (`opentourist3-pal`) runs the optimized x86-64 Vulkan build. The v0.1.3 Linux x86-64 AppImage includes the renderer changes below. The measurements use the PAL disc on a Ryzen 7 9800X3D and Radeon RX 9070 XT, with a 3840×2160, 120 Hz KMS output.
 
 ## Native 4K follow-up, 2026-12-06
 
-These two renderer changes are newer than the v0.1.2 AppImage and are on the `native-4k-performance` branch. They were measured at 3840×2160 with FSR off.
+These two renderer changes are included in the v0.1.3 AppImage. They were measured at 3840×2160 with FSR off.
 
 **Render-pass restarts.** The cost at 4K was the number of render-pass restarts per frame, which fell from 150–1,640 to 47–119. With the driver's defaults all eleven replays averaged 118.3 to 120.0 fps against the 120 fps cap, from 84.4 to 120.0, and the slowest 100-tick window was 110.0 fps, from 72.1. The final picture matched the previous build byte for byte at 78 fixed ticks across 13 replays with `RADV_DEBUG=nohiz`. [Causes, table and verification](x64_port.md#native-4k-without-upscaling)
 
