@@ -11,6 +11,9 @@
 // This pass runs before Clang optimizes a translation unit of the port:
 //   - a compact pointer converted to a native one gets the 4 GiB base, as does
 //     every load, store, call and memory intrinsic through a compact pointer;
+//   - a compact pointer among a call's variable arguments is passed as a
+//     native one: C converts nothing there, and the callee takes a native
+//     pointer from the list (printf's %s) or the word from its low half;
 //   - an integer converted to a native pointer gets the base;
 // both when the value is an EE address word, 64 KiB up to 4 GiB.  Null stays
 // null and the small integers kept in pointers stay as they are.  The other
@@ -309,8 +312,18 @@ private:
                                                                      call.getType(), parameters));
             return true;
         }
+        bool changed = false;
+        // The variable arguments: no parameter type converts them.
+        FunctionType *type = call.getFunctionType();
+        if (type->isVarArg())
+            for (unsigned i = type->getNumParams(); i < call.arg_size(); ++i)
+                if (compact(call.getArgOperand(i))) {
+                    IRBuilder<> ir(&call);
+                    call.setArgOperand(i, widen(ir, call.getArgOperand(i)));
+                    changed = true;
+                }
         if (!compact(call.getCalledOperand()))
-            return false;
+            return changed;
         IRBuilder<> ir(&call);
         call.setCalledOperand(widen(ir, call.getCalledOperand()));
         return true;

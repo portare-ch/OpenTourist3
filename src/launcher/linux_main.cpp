@@ -1,5 +1,6 @@
 #include <windows.h>
 #include "launcher/install.h"
+#include "launcher/music.h"
 #include "launcher/util.h"
 #include "platform/paths.h"
 #include "platform/linux/host.h"
@@ -30,8 +31,12 @@ void help()
 #endif
          "  gt3launcher --install <disc.iso|disc.chd> [--data-root <folder>] [--play]\n"
          "  gt3launcher --disc <disc.iso|disc.chd> [--data-root <folder>] [--play]\n"
-         "  gt3launcher --play [--data <installed data folder>]\n\n"
+         "  gt3launcher --play [--data <installed data folder>]\n"
+         "  gt3launcher --add-songs <disc.iso|disc.chd|data folder> [--data <data folder>]\n"
+         "  gt3launcher --songs [--data <data folder>]\n\n"
          "--install extracts and converts your disc. --disc prepares direct disc playback.\n"
+         "--add-songs adds the race songs of another version's disc to the version in use,\n"
+         "so that one play list has both soundtracks. --songs lists the race songs.\n"
          "Game settings and controller bindings are available in the game's F2 menu.");
 }
 #if defined(__APPLE__)
@@ -102,19 +107,21 @@ int main(int argc,char **argv)
     // (the Finder passes nothing, or its process serial number on old systems)
     if(argc==1 || (argc==2 && strncmp(argv[1],"-psn_",5)==0))return open_application(1,argv);
 #endif
-    std::string image,root,data;bool direct=false,play=false;
+    std::string image,root,data,songsFrom;bool direct=false,play=false,listSongs=false;
     for(int i=1;i<argc;i++) {
         std::string arg=argv[i];
         if(arg=="--help"){help();return 0;}
         if(arg=="--play"){play=true;continue;}
-        if((arg=="--install" || arg=="--disc" || arg=="--data-root" || arg=="--data") && i+1<argc) {
+        if(arg=="--songs"){listSongs=true;continue;}
+        if((arg=="--install" || arg=="--disc" || arg=="--data-root" || arg=="--data" || arg=="--add-songs") && i+1<argc) {
             auto value=argv[++i];
             if(arg=="--install" || arg=="--disc"){image=value;direct=arg=="--disc";}
+            else if(arg=="--add-songs")songsFrom=value;
             else if(arg=="--data-root")root=value;else data=value;
         }else{fprintf(stderr,"Unknown or incomplete argument: %s\n",arg.c_str());return 2;}
     }
     if(argc==1){help();return 0;}
-    paths::init(argc,argv);
+    const bool registered=paths::init(argc,argv);
     if(root.empty())root=paths::game_dir();
     root=std::filesystem::absolute(root).lexically_normal().string();
     if(!image.empty()) {
@@ -136,6 +143,38 @@ int main(int argc,char **argv)
         if(result!=install::Result::ok)return 1;
         WritePrivateProfileStringA("Game","Data",data.c_str(),paths::engine_ini_path().c_str());
         printf("Ready: %s\n",data.c_str());
+    }
+    if(!songsFrom.empty() || listSongs) {
+        // The version in use: the one just installed or prepared, --data's, else the registered one.
+        if(data.empty()) {
+            if(!registered){fprintf(stderr,"No game version yet: use --install or --disc first, or name its data folder with --data.\n");return 1;}
+            data=paths::data_folder();
+        }
+        data=std::filesystem::absolute(data).lexically_normal().string();
+        if(!songsFrom.empty()) {
+            std::string from;std::wstring message;
+            if(std::filesystem::is_directory(songsFrom))from=std::filesystem::absolute(songsFrom).lexically_normal().string();
+            else {
+                // A disc image: its small data folder is made as --disc makes it; the version in use stays.
+                install::DiscFolder folder;
+                if(install::prepare_disc(util::widen(songsFrom),util::widen(root),&folder,&message)!=install::Result::ok) {
+                    fprintf(stderr,"%s\n",util::narrow(message).c_str());return 1;
+                }
+                from=(std::filesystem::path(root)/"discs"/util::narrow(folder.name)).string();
+            }
+            std::error_code error;
+            if(std::filesystem::equivalent(from,data,error)){fprintf(stderr,"--add-songs needs another version than the one in use.\n");return 1;}
+            Progress progress;
+            const auto result=music::add_version_songs(util::widen(data),util::widen(from),progress,&message);
+            fprintf(stderr,"%s\n",util::narrow(message).c_str());
+            if(result!=install::Result::ok)return 1;
+        }
+        if(listSongs) {
+            int number=0;
+            for(const auto &song:music::race_songs(util::widen(data)))
+                printf("%2d  %s - %s  (%s)\n",++number,util::narrow(music::from_ansi(song.title)).c_str(),
+                    util::narrow(music::from_ansi(song.artist)).c_str(),song.file.c_str());
+        }
     }
     if(play) {
         auto binary=linux_host::exe_folder()+"gt3pc_vk";
