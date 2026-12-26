@@ -798,4 +798,221 @@ bool add_songs(const std::wstring &data, const std::vector<NewSong> &songs, std:
     return true;
 }
 
+/* ---- another version's race songs ---- */
+
+namespace {
+
+/* A song as its title and artist name it: lower case, no blanks at the ends,
+ * runs of them inside as one. */
+std::string song_name(const std::string &title, const std::string &artist)
+{
+    std::string out;
+    for (const std::string *s : {&title, &artist}) {
+        const size_t start = out.size();
+        bool gap = false;
+        for (char c : lower(*s)) {
+            if (c == ' ' || c == '\t') {
+                gap = out.size() > start;
+                continue;
+            }
+            if (gap)
+                out += ' ';
+            gap = false;
+            out += c;
+        }
+        out += '\n';
+    }
+    return out;
+}
+
+/* A music file where probe_file found it, whole. */
+bool song_bytes(const Where &where, std::vector<uint8_t> *out, std::wstring *why)
+{
+    if (where.file != nullptr) {
+        if (where.disc->whole(*where.file, out))
+            return true;
+        *why = tr(L"it could not be read from the disc image");
+        return false;
+    }
+    DWORD err = 0;
+    if (read_all(where.path, out, &err))
+        return true;
+    *why = util::system_error_text(err);
+    return false;
+}
+
+} // namespace
+
+std::vector<RaceSong> race_songs(const std::wstring &data)
+{
+    AdsList list;
+    std::vector<std::string> warnings;
+    ads_list_parse(list_text(data), &list, &warnings);
+    std::vector<RaceSong> out;
+    for (const AdsListTrack &k : list.group[ADS_GROUP_RACE_SONGS]) {
+        RaceSong s;
+        s.file = k.file;
+        s.title = k.title;
+        s.artist = k.artist;
+        s.id = k.hasId ? k.id : bgm_base_name(k.file);
+        if (!k.hasTitle || !k.hasArtist) {
+            BgmFileInfo info;
+            std::string found;
+            if (probe_file(data, k.file, &info, &found)) {
+                if (!k.hasTitle)
+                    s.title = info.title;
+                if (!k.hasArtist)
+                    s.artist = info.artist;
+            }
+        }
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
+install::Result add_version_songs(const std::wstring &data, const std::wstring &from, install::Listener &listener,
+                                  std::wstring *message)
+{
+    AdsList theirs;
+    if (!original_list(from, &theirs)) {
+        *message = tr(L"The other version's music list (bgm\\ads.inf) could not be read.");
+        return install::Result::failed;
+    }
+
+    /* this version's race songs: by title and artist; the names taken (a
+     * file's, a song's id: the saved play list's key); the files kept out */
+    const std::string text = list_text(data);
+    std::set<std::string> songs, names, keptOut;
+    for (const RaceSong &s : race_songs(data)) {
+        if (!s.title.empty() || !s.artist.empty())
+            songs.insert(song_name(s.title, s.artist));
+        names.insert(lower(bgm_base_name(s.file)));
+        names.insert(lower(s.id));
+    }
+    {
+        AdsList mine;
+        std::vector<std::string> warnings;
+        ads_list_parse(text, &mine, &warnings);
+        for (const std::string &f : mine.keptOut[ADS_GROUP_RACE_SONGS])
+            keptOut.insert(lower(bgm_base_name(f)));
+    }
+
+    struct Song {
+        AdsListTrack track;
+        Where where, intro;
+        std::string introName;
+        bool copy = false, copyIntro = false;
+    };
+    std::vector<Song> add;
+    std::vector<std::wstring> problems;
+    int shared = 0, out = 0;
+    for (const AdsListTrack &k : theirs.group[ADS_GROUP_RACE_SONGS]) {
+        const std::string base = lower(bgm_base_name(k.file));
+        if (songs.count(song_name(k.title, k.artist))) {
+            shared++;
+            continue;
+        }
+        if (keptOut.count(base)) {
+            out++;
+            continue;
+        }
+        if (names.count(base) || names.count(lower(k.id))) {
+            problems.push_back(trf(L"%s: this version has another song of that name", from_ansi(k.file).c_str()));
+            continue;
+        }
+        Song s;
+        BgmFileInfo info;
+        std::string found, there;
+        if (!probe_file(from, k.file, &info, &found, &s.where)) {
+            problems.push_back(trf(L"%s: the other version does not have the file", from_ansi(k.file).c_str()));
+            continue;
+        }
+        s.track = k;
+        s.track.file = found;
+        /* (a file already there: an earlier run's that did not get to the list) */
+        s.copy = !probe_file(data, found, &info, &there);
+        if (probe_file(from, "i_" + found, &info, &s.introName, &s.intro))
+            s.copyIntro = !probe_file(data, s.introName, &info, &there);
+        songs.insert(song_name(k.title, k.artist));
+        names.insert(base);
+        names.insert(lower(k.id));
+        add.push_back(std::move(s));
+    }
+
+    const std::wstring bgm = bgm_folder(data);
+    std::vector<AdsListTrack> tracks;
+    std::vector<uint8_t> bytes;
+    bool stopped = false;
+    if (!add.empty()) {
+        listener.phase(tr(L"Copying the race songs..."));
+        util::make_folders(bgm);
+    }
+    for (size_t i = 0; i < add.size(); i++) {
+        if (listener.cancel_requested()) {
+            stopped = true;
+            break;
+        }
+        listener.progress(i, add.size());
+        Song &s = add[i];
+        bool ok = true;
+        /* (the intro first: a song in the list has its intro) */
+        for (int part = 0; part < 2 && ok; part++) {
+            const bool intro = part == 0;
+            if (intro ? !s.copyIntro : !s.copy)
+                continue;
+            const std::string &name = intro ? s.introName : s.track.file;
+            std::wstring why;
+            DWORD err = 0;
+            ok = song_bytes(intro ? s.intro : s.where, &bytes, &why);
+            if (ok && !write_pieces(bgm + from_ansi(name), {{bytes.data(), bytes.size()}}, &err)) {
+                ok = false;
+                why = util::system_error_text(err);
+            }
+            if (!ok)
+                problems.push_back(from_ansi(name) + L": " + why);
+        }
+        if (ok)
+            tracks.push_back(std::move(s.track));
+    }
+    if (!add.empty())
+        listener.progress(add.size(), add.size());
+
+    /* an installed version's music is .wav: the songs copied as .ads too,
+     * and the list names each as the file it is now */
+    if (!tracks.empty() && !disc_files::of(data) && needs_conversion(data)) {
+        std::wstring note;
+        if (convert(data, listener, &note) == install::Result::failed)
+            problems.push_back(note);
+    }
+    for (AdsListTrack &k : tracks) {
+        BgmFileInfo info;
+        std::string found;
+        if (probe_file(data, k.file, &info, &found))
+            k.file = found;
+    }
+    if (!tracks.empty() && !write_list(data, ads_text_add(list_text(data), ADS_GROUP_RACE_SONGS, tracks), message))
+        return install::Result::failed;
+
+    const int total = (int)theirs.group[ADS_GROUP_RACE_SONGS].size();
+    if (tracks.empty() && problems.empty() && !stopped && out == 0)
+        *message = trf(L"Nothing to add: this version has the other's %d race songs.", total);
+    else
+        *message = tracks.size() == 1 ? std::wstring(tr(L"1 race song added."))
+                                      : trf(L"%d race songs added.", (int)tracks.size());
+    if (shared != 0 && !tracks.empty())
+        *message += L" " + trf(L"%d of the other version's %d this one had.", shared, total);
+    if (out != 0)
+        *message += L" " + trf(L"%d stay out of the list, as it keeps them out (# track).", out);
+    if (stopped)
+        *message += std::wstring(L" ") + tr(L"Stopped: run it again for the rest.");
+    if (problems.empty())
+        return stopped ? install::Result::cancelled : install::Result::ok;
+    *message += std::wstring(L" ") + tr(L"Not added:");
+    for (size_t i = 0; i < problems.size() && i < 8; i++)
+        *message += L"\n  " + problems[i];
+    if (problems.size() > 8)
+        *message += L"\n  " + trf(L"(%d more)", (int)(problems.size() - 8));
+    return install::Result::failed;
+}
+
 } // namespace music

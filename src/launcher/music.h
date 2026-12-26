@@ -130,4 +130,27 @@ std::vector<NewSong> find_new_songs(const std::wstring &data, std::vector<std::w
  * when there is none); false with the reason. */
 bool add_songs(const std::wstring &data, const std::vector<NewSong> &songs, std::wstring *message);
 
+/* ---- another version's race songs ----
+ * PC (2026-12-26, user request: "it would be nice to combine the PAL and NTSC
+ * music").  The discs have race songs of their own: the USA disc 25, Europe's
+ * 17, five of them on both.  The race songs of the version at `from' (its
+ * disc's: ads.inf's group 2) that `data' has not - none of that title and
+ * artist - are copied into its bgm\ as they are (.ads from a disc image,
+ * its intro i_<name> with it) and added to the end of its race songs with
+ * their titles, artists and beat markers.  Either folder is an installed
+ * version's or a disc image's (disc_files.h).  An installed version's
+ * songs become .wav like its others (convert).  A song this list keeps out
+ * ("# track FILE") stays out.  Run again, it adds what is still missing.
+ * `message': what was done (ok), or also what could not be (failed: the
+ * rest was). */
+install::Result add_version_songs(const std::wstring &data, const std::wstring &from, install::Listener &listener,
+                                  std::wstring *message);
+/* The race songs of the list the game reads (list_text), in its order: a
+ * title or artist the list leaves out is the file's tag. */
+struct RaceSong {
+    std::string file, title, artist;    /* the game's bytes (the ANSI code page; from_ansi) */
+    std::string id;                     /* the list's, else the file's name without its extension */
+};
+std::vector<RaceSong> race_songs(const std::wstring &data);
+
 } // namespace music

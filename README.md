@@ -32,6 +32,18 @@ chmod +x OpenTourist3-0.1.3-x86_64.AppImage
 
 Use a `.chd` path instead for a CHD image. After the first launch, run the AppImage without arguments. Keep the disc image at its registered path.
 
+### Race songs of two discs
+
+The USA disc has 25 race songs and the European disc 17. Five are on both. With the disc you play registered, the launcher's `--add-songs` adds the songs of another version's disc image:
+
+```sh
+gt3launcher --add-songs "/path/to/other disc.iso"
+```
+
+It copies the race songs the registered version does not have into that version's data folder, about 175 MB from the European disc, and adds them to the end of its race songs with their titles, artists and beat markers. The other image is not needed afterwards. An installed data folder works in place of an image, and `--data <folder>` names another version than the registered one. `--songs` lists the race songs.
+
+In the game, the play list of the Options screen turns each song on or off and plays them in order or shuffled.
+
 ## Controls and settings
 
 | Action | Shortcut |
@@ -63,7 +75,7 @@ The shortcuts are those of the table above, with **Option+Return** for fullscree
 
 - Settings, data, saves, screenshots, and logs: `~/Library/Application Support/gt3pc/`
 
-`XDG_CONFIG_HOME` and `XDG_DATA_HOME` move them, as on Linux. From a terminal, `Open Tourist 3.app/Contents/MacOS/gt3launcher` takes the launcher's options and `gt3pc_vk` beside it the game's.
+`XDG_CONFIG_HOME` and `XDG_DATA_HOME` move them, as on Linux. From a terminal, `Open Tourist 3.app/Contents/MacOS/gt3launcher` takes the launcher's options, `--add-songs` for [the race songs of a second disc](#race-songs-of-two-discs) among them, and `gt3pc_vk` beside it the game's.
 
 ## Build from source
 
