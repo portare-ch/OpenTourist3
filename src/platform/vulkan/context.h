@@ -3,6 +3,7 @@
 #include <vulkan/vulkan.h>
 #include <atomic>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 struct SDL_Window;
@@ -66,6 +67,8 @@ public:
     // A draw can read its own attachments at the pixel it shades, and the
     // attachments of one pass can have different write masks.
     bool local_read()const{return localRead_;}
+    // False on Metal's portability drivers: the draw renderer clips in the vertex stage there.
+    bool geometry_shader()const{return geometryShader_;}
     // True when this context turned RADV's hierarchical Z off (RDNA 4).
     bool hiz_disabled()const{return hizDisabled_;}
     VkDevice device()const{return device_;}
@@ -116,8 +119,9 @@ private:
     std::vector<VkSemaphore> presented_;
     std::vector<bool> initialized_;
     unsigned frame_=0,image_=0;
-    bool fsrFeatures_=false,localRead_=false,hizDisabled_=false;
+    bool fsrFeatures_=false,localRead_=false,hizDisabled_=false,geometryShader_=false;
     bool vsync_=true,recording_=false,rendering_=false,acquireConsumed_=false;
+    std::string driverName_;
     std::atomic<unsigned> validationErrors_{0},validationWarnings_{0};
 };
 }

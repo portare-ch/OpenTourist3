@@ -33,12 +33,12 @@
 
 /* ---- what the engine files need from the platform ------------------------ */
 
-#ifdef __linux__
+#ifdef GT3PC_UNIX
 #include "platform/scheduler.h"
 #endif
 
 extern "C" {
-#ifndef __linux__
+#ifndef GT3PC_UNIX
 void EI(void) {}
 int DIntr(void) { return 1; }
 int EIntr(void) { return 1; }
@@ -82,7 +82,7 @@ void gs_engine_rpm(int rpm, int volume);
 void gs_engine_stop(void);
 }
 
-#ifndef __linux__
+#ifndef GT3PC_UNIX
 namespace disc {
 static FILE *g_vol = nullptr;
 bool open(const char *path)
@@ -168,7 +168,7 @@ int main(int argc, char **argv)
         return 2;
     }
     std::string cmd = argv[1];
-#ifdef __linux__
+#ifdef GT3PC_UNIX
     sched::init();
 #endif
     snd_native_init();

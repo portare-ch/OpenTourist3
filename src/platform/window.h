@@ -19,7 +19,7 @@
 
 #include "platform/settings.h"
 
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 typedef void *HWND; // The Linux window implementation returns an SDL_Window*.
 #else
 struct HWND__;
@@ -28,8 +28,9 @@ typedef HWND__ *HWND;
 
 namespace window {
 
-#ifdef __linux__
-bool uses_wayland();
+#ifdef GT3PC_UNIX
+bool uses_desktop();          // a desktop window system (Wayland, macOS) rather than a KMS console
+const char *desktop_name();
 double desktop_refresh_hz();
 int next_refresh_rate(int rate, int direction);
 #endif

@@ -145,7 +145,7 @@ void render_thread_main(void *arg)
             }
         }
         int displayIndex = 1 - frame->cur;
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
         /* On Vulkan, execute the finished list before selecting its draw
          * target for display. With no new picture, use the regular flip. */
         if (g_00350B10 != NULL && g_00350B1C == -1) {
@@ -166,7 +166,7 @@ void render_thread_main(void *arg)
         other->cur = 1 - other->cur;
         if (g_00350B1C != -1)
             break;
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
         if (!waitBeforePresent)
             wait_for_next_frame(ticks);
 #else

@@ -1,3 +1,7 @@
+if(GT3PC_MACOS)
+    # The loader as a plain library that can travel beside the game, not the SDK's framework.
+    set(CMAKE_FIND_FRAMEWORK LAST)
+endif()
 find_package(Vulkan 1.4 REQUIRED COMPONENTS glslc)
 add_library(gt3_vulkan STATIC ${GT3PC_ROOT}/src/platform/vulkan/context.cpp
     ${GT3PC_ROOT}/src/engine/pgl/vulkan/draw.cpp
@@ -28,7 +32,9 @@ include(CMakeDependentOption)
 if(GT3PC_X64_COMPONENTS AND GT3PC_FSR4)
     message(FATAL_ERROR "FSR 4.1.2 requires the standalone game build.")
 endif()
-cmake_dependent_option(GT3PC_FSR4 "Build AMD FSR 4.1.2 upscaling for the standalone x64 game" ON "NOT GT3PC_X64_COMPONENTS" OFF)
+# AMD's signed upscaler runs on Linux x64 only.
+cmake_dependent_option(GT3PC_FSR4 "Build AMD FSR 4.1.2 upscaling for the standalone x64 game" ON
+    "NOT GT3PC_X64_COMPONENTS;NOT GT3PC_MACOS" OFF)
 if(GT3PC_FSR4)
     include(${GT3PC_ROOT}/cmake/fsr4.cmake)
 endif()
@@ -60,9 +66,10 @@ foreach(stage vert frag)
         DEPENDS "${overlay_source}" VERBATIM)
     list(APPEND vk_shader_outputs "${overlay_output}")
 endforeach()
-find_program(GT3PC_DXC dxc REQUIRED)
-find_program(GT3PC_SPIRV_VAL spirv-val REQUIRED)
-foreach(stage vs_gs vs_vu1 vs_vu1_direct gs_vu1 ps_main ps_main_flat ps_model ps_main_fb ps_main_flat_fb ps_model_fb ps_snapshot ps_depth_copy ps_depth_color vs_full ps_present ps_pfx_color ps_plane ps_flare ps_fxaa)
+# The Vulkan SDK carries DXC on macOS.
+find_program(GT3PC_DXC dxc HINTS "$ENV{VULKAN_SDK}/bin" REQUIRED)
+find_program(GT3PC_SPIRV_VAL spirv-val HINTS "$ENV{VULKAN_SDK}/bin" REQUIRED)
+foreach(stage vs_gs vs_vu1 vs_vu1_direct vs_vu1_clip gs_vu1 ps_main ps_main_flat ps_model ps_main_fb ps_main_flat_fb ps_model_fb ps_snapshot ps_depth_copy ps_depth_color vs_full ps_present ps_pfx_color ps_plane ps_flare ps_fxaa)
     set(variant)
     if(stage STREQUAL vs_gs)
         set(profile vs_6_0)
@@ -74,6 +81,10 @@ foreach(stage vs_gs vs_vu1 vs_vu1_direct gs_vu1 ps_main ps_main_flat ps_model ps
         set(section SEC_VU1)
         set(uniform_base 0)
         set(texture_base 96)
+        if(stage STREQUAL vs_vu1_clip)
+            # The clipper without a geometry stage: the draw's vertices read from buffers.
+            list(APPEND variant -DVU1_PULL=1)
+        endif()
     elseif(stage STREQUAL gs_vu1)
         set(profile gs_6_0)
         set(section SEC_VU1)
@@ -165,7 +176,8 @@ if(BUILD_TESTING)
     target_include_directories(vulkan_texture_key_test PRIVATE ${GT3PC_ROOT}/src)
     add_test(NAME vulkan_texture_cache COMMAND vulkan_texture_key_test)
     find_package(Python3 QUIET COMPONENTS Interpreter)
-    if(Python3_Interpreter_FOUND)
+    # The exporter reads the game's process from Linux procfs.
+    if(Python3_Interpreter_FOUND AND NOT GT3PC_MACOS)
         add_test(NAME metrics_exporter COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${GT3PC_ROOT}/tools/metrics -v)
     endif()
 endif()

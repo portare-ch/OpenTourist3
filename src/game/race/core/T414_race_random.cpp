@@ -26,6 +26,8 @@ static RaceRandom g_00353250;                   /* 0x00353250 */
 #ifdef _MSC_VER
 extern "C" unsigned __int64 __rdtsc(void);
 #pragma intrinsic(__rdtsc)
+#elif defined(__aarch64__)
+#include "platform/linux/compat/intrin.h"   /* (arm64: the virtual counter in its place) */
 #else
 #include <x86intrin.h>
 #endif

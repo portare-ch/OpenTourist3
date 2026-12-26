@@ -28,8 +28,9 @@ public:
     void init(const std::vector<uint32_t> &vertex,const std::vector<uint32_t> &fragment);
     void init_vu1(const std::vector<uint32_t> &vertex,const std::vector<uint32_t> &geometry,
                   const std::vector<uint32_t> &direct,const std::vector<uint32_t> &flat,
-                  const std::vector<uint32_t> &smooth={})
-        {draw_.init_vu1(vertex,geometry,direct,flat,smooth);}
+                  const std::vector<uint32_t> &smooth={},const std::vector<uint32_t> &clip={})
+        {draw_.init_vu1(vertex,geometry,direct,flat,smooth,clip);}
+    bool vertex_clipper()const{return draw_.vertex_clipper();}
     void init_effects(const std::vector<uint32_t> &vertex,const std::map<Effect,std::vector<uint32_t>> &fragments)
         {draw_.init_effects(vertex,fragments);}
     void set_fxaa(bool enabled){fxaa_=enabled;}

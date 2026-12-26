@@ -20,12 +20,21 @@
 #include <poll.h>
 #include <fcntl.h>
 #include <fnmatch.h>
-#include <sys/eventfd.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#if defined(__APPLE__)
+#include "platform/macos/host_macos.h"
+#include <pthread/qos.h>
+// The file times under their POSIX names.
+#define st_atim st_atimespec
+#define st_mtim st_mtimespec
+#define st_ctim st_ctimespec
+#else
+#include <sys/eventfd.h>
 #include <sys/syscall.h>
 #include <linux/futex.h>
+#endif
 #include <thread>
 #include <time.h>
 #include <unistd.h>
@@ -55,10 +64,17 @@ struct ThreadState {
 struct AddressWait {std::mutex mutex;std::condition_variable cv;};
 AddressWait addressWaits[64];
 AddressWait &address_wait(const void *p){return addressWaits[((uintptr_t)p>>3)%64];}
+#if defined(__APPLE__)
+// macOS has no eventfd: an event is a flag under a condition variable.
+struct EventState {std::mutex mutex;std::condition_variable changed;bool set=false;};
+#endif
 struct Handle {
     enum Kind { file, event, thread, find } kind;
     int fd = -1;
     bool manual = false;
+#if defined(__APPLE__)
+    EventState signal;
+#endif
     std::shared_ptr<ThreadState> state;
     std::vector<fs::directory_entry> entries;
     size_t next = 0;
@@ -92,6 +108,13 @@ tm calendar(const SYSTEMTIME &t)
     return out;
 }
 
+// iconv's name for wchar_t text. Apple's "WCHAR_T" follows the locale's
+// encoding, not Unicode: name the 32-bit code points themselves.
+#if defined(__APPLE__)
+constexpr char kWideText[] = "UTF-32LE";
+#else
+constexpr char kWideText[] = "WCHAR_T";
+#endif
 const char *codepage(UINT cp)
 {
     switch (cp) {
@@ -166,6 +189,16 @@ std::string ini_value(const char *section, const char *key, const char *fallback
             return line.value;
     return fallback ? fallback : "";
 }
+// The running executable's file.
+std::string self_path()
+{
+#if defined(__APPLE__)
+    return macos_host::executable_path();
+#else
+    char buf[4096]; auto n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    return n > 0 ? std::string(buf, n) : std::string();
+#endif
+}
 template<class C> DWORD copy_string(const std::basic_string<C> &s, C *dst, DWORD cap)
 {
     if (!dst || !cap) return 0;
@@ -223,20 +256,20 @@ std::string path(std::string value)
 }
 std::string utf8(const std::wstring &value)
 {
-    bool ok; return convert(value.data(), value.size() * sizeof(wchar_t), "WCHAR_T", "UTF-8", &ok);
+    bool ok; return convert(value.data(), value.size() * sizeof(wchar_t), kWideText, "UTF-8", &ok);
 }
 std::wstring wide(const std::string &value)
 {
     bool ok;
-    auto bytes = convert(value.data(), value.size(), "UTF-8", "WCHAR_T", &ok);
+    auto bytes = convert(value.data(), value.size(), "UTF-8", kWideText, &ok);
     std::wstring out(bytes.size() / sizeof(wchar_t), L'\0');
     if (!out.empty()) memcpy(out.data(), bytes.data(), bytes.size());
     return out;
 }
 std::string exe_folder()
 {
-    char buf[4096]; auto n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-    return n > 0 ? fs::path(std::string(buf, n)).parent_path().string() + "/" : fs::current_path().string() + "/";
+    auto self = self_path();
+    return !self.empty() ? fs::path(self).parent_path().string() + "/" : fs::current_path().string() + "/";
 }
 }
 DWORD GetLastError() { return error; }
@@ -394,15 +427,15 @@ DWORD GetFullPathNameW(const wchar_t *p, DWORD cap, wchar_t *out, wchar_t **part
 }
 DWORD GetModuleFileNameA(HMODULE, char *out, DWORD cap)
 {
-    std::vector<char> buf(4096); ssize_t n = readlink("/proc/self/exe", buf.data(), buf.size());
-    return n < 0 ? 0 : copy_string(std::string(buf.data(), n), out, cap);
+    auto self = self_path();
+    return self.empty() ? 0 : copy_string(self, out, cap);
 }
 DWORD GetModuleFileNameW(HMODULE h, wchar_t *out, DWORD cap)
 { char buf[4096]; return GetModuleFileNameA(h,buf,sizeof(buf)) ? copy_string(linux_host::wide(buf),out,cap) : 0; }
 int MultiByteToWideChar(UINT cp, DWORD, const char *in, int size, wchar_t *out, int cap)
 {
     if (!in || size == 0 || size < -1) return 0;
-    bool ok; auto bytes = convert(in, size < 0 ? strlen(in) + 1 : (size_t)size, codepage(cp), "WCHAR_T", &ok);
+    bool ok; auto bytes = convert(in, size < 0 ? strlen(in) + 1 : (size_t)size, codepage(cp), kWideText, &ok);
     if (!ok || bytes.size() / sizeof(wchar_t) > INT_MAX) return 0;
     int count = (int)(bytes.size() / sizeof(wchar_t));
     if (!out) return count;
@@ -414,7 +447,7 @@ int WideCharToMultiByte(UINT cp, DWORD, const wchar_t *in, int size, char *out, 
     if (lossy) *lossy = false;
     if (!in || size == 0 || size < -1) return 0;
     bool ok; auto bytes = convert(in, (size < 0 ? wcslen(in) + 1 : (size_t)size) * sizeof(wchar_t),
-                                 "WCHAR_T", codepage(cp), &ok);
+                                 kWideText, codepage(cp), &ok);
     if (!ok || bytes.size() > INT_MAX) { if (lossy) *lossy = true; return 0; }
     if (!out) return (int)bytes.size();
     if ((size_t)cap < bytes.size()) return 0;
@@ -511,13 +544,34 @@ BOOL QueryPerformanceCounter(LARGE_INTEGER *out)
 { timespec t; if(clock_gettime(CLOCK_MONOTONIC,&t)) return false; out->QuadPart=(int64_t)t.tv_sec*1000000000+t.tv_nsec; return true; }
 BOOL QueryPerformanceFrequency(LARGE_INTEGER *out) { out->QuadPart=1000000000; return true; }
 void Sleep(DWORD ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+#if defined(__APPLE__)
+HANDLE CreateEventA(void *, BOOL manual, BOOL initial, const char *)
+{ auto h=new Handle(Handle::event); h->manual=manual; h->signal.set=initial; return h; }
+#else
 HANDLE CreateEventA(void *, BOOL manual, BOOL initial, const char *)
 { int fd=eventfd(initial?1:0,EFD_CLOEXEC|EFD_NONBLOCK); if(fd<0) return nullptr; auto h=new Handle(Handle::event); h->fd=fd; h->manual=manual; return h; }
+#endif
 HANDLE CreateEventW(void *a, BOOL m, BOOL i, const wchar_t *) { return CreateEventA(a,m,i,nullptr); }
+#if defined(__APPLE__)
+BOOL SetEvent(HANDLE value)
+{
+    auto h=handle(value); if(!h || h->kind!=Handle::event) return false;
+    {std::lock_guard<std::mutex> lock(h->signal.mutex);h->signal.set=true;}
+    // A manual event releases every waiter, an automatic one the first to take it.
+    if(h->manual) h->signal.changed.notify_all(); else h->signal.changed.notify_one();
+    return true;
+}
+BOOL ResetEvent(HANDLE value)
+{
+    auto h=handle(value); if(!h || h->kind!=Handle::event) return false;
+    std::lock_guard<std::mutex> lock(h->signal.mutex);h->signal.set=false;return true;
+}
+#else
 BOOL SetEvent(HANDLE value)
 { auto h=handle(value); uint64_t one=1; return h && h->kind==Handle::event && ::write(h->fd,&one,sizeof(one))==sizeof(one); }
 BOOL ResetEvent(HANDLE value)
 { auto h=handle(value); if(!h || h->kind!=Handle::event) return false; uint64_t v; while(::read(h->fd,&v,sizeof(v))>0) {} return true; }
+#endif
 DWORD WaitForSingleObject(HANDLE value, DWORD ms)
 {
     auto h=handle(value);if(!h)return WAIT_FAILED;
@@ -527,6 +581,15 @@ DWORD WaitForSingleObject(HANDLE value, DWORD ms)
         return state->done.wait_for(lock,std::chrono::milliseconds(ms),[&]{return state->finished;})?WAIT_OBJECT_0:WAIT_TIMEOUT;
     }
     if(h->kind!=Handle::event)return WAIT_FAILED;
+#if defined(__APPLE__)
+    {
+        std::unique_lock<std::mutex> lock(h->signal.mutex);auto set=[&]{return h->signal.set;};
+        if(ms==INFINITE)h->signal.changed.wait(lock,set);
+        else if(!h->signal.changed.wait_for(lock,std::chrono::milliseconds(ms),set))return WAIT_TIMEOUT;
+        if(!h->manual)h->signal.set=false;
+        return WAIT_OBJECT_0;
+    }
+#else
     auto start=GetTickCount64();
     for(;;) {
         pollfd p{h->fd,POLLIN,0}; auto elapsed=GetTickCount64()-start;
@@ -539,6 +602,7 @@ DWORD WaitForSingleObject(HANDLE value, DWORD ms)
         uint64_t v; if(::read(h->fd,&v,sizeof(v))==sizeof(v)) return WAIT_OBJECT_0;
         if(ms!=INFINITE && GetTickCount64()-start>=ms) return WAIT_TIMEOUT;
     }
+#endif
 }
 HANDLE CreateThread(void *, size_t stack, LPTHREAD_START_ROUTINE fn, void *arg, DWORD, DWORD *id)
 {
@@ -560,18 +624,49 @@ HANDLE CreateThread(void *, size_t stack, LPTHREAD_START_ROUTINE fn, void *arg, 
     return h.release();
 }
 HANDLE GetCurrentThread() { return (HANDLE)(intptr_t)-2; }
+#if defined(__APPLE__)
+DWORD GetCurrentThreadId() { uint64_t id=0; pthread_threadid_np(nullptr,&id); return (DWORD)id; }
+#else
 DWORD GetCurrentThreadId() { return (DWORD)syscall(SYS_gettid); }
+#endif
 DWORD GetThreadId(HANDLE value) { auto h=handle(value); return h && h->state?h->state->tid.load():GetCurrentThreadId(); }
+#if defined(__APPLE__)
+// A thread lowers itself to the utility class; macOS takes no other thread's.
+BOOL SetThreadPriority(HANDLE value,int priority)
+{
+    if(priority>=0) return true;
+    auto h=handle(value);
+    if(h && h->state && !pthread_equal(h->state->thread,pthread_self())) return false;
+    return pthread_set_qos_class_self_np(QOS_CLASS_UTILITY,0)==0;
+}
+#else
 BOOL SetThreadPriority(HANDLE value,int priority)
 { if(priority>=0) return true; return setpriority(PRIO_PROCESS,GetThreadId(value),5)==0; }
+#endif
 int GetThreadPriority(HANDLE) { return THREAD_PRIORITY_NORMAL; }
+#if defined(__APPLE__)
+// macOS names the calling thread only.
+HRESULT SetThreadDescription(HANDLE value,const wchar_t *name)
+{
+    auto h=handle(value); auto text=linux_host::utf8(name).substr(0,63);
+    if(h && h->state && !pthread_equal(h->state->thread,pthread_self())) return E_FAIL;
+    return pthread_setname_np(text.c_str())==0?S_OK:E_FAIL;
+}
+#else
 HRESULT SetThreadDescription(HANDLE value,const wchar_t *name)
 { auto h=handle(value); auto text=linux_host::utf8(name).substr(0,15); return pthread_setname_np(h&&h->state?h->state->thread:pthread_self(),text.c_str())==0?S_OK:E_FAIL; }
+#endif
 BOOL QueryThreadCycleTime(HANDLE value,ULONG64 *out)
 {
+#if defined(__APPLE__)
+    if(auto h=handle(value);h && h->state && !pthread_equal(h->state->thread,pthread_self()))
+        return macos_host::thread_cpu_nanoseconds(h->state->thread,out);
+    timespec t; if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t)) return false;
+#else
     auto h=handle(value); clockid_t clock=CLOCK_THREAD_CPUTIME_ID;
     if(h && h->state && pthread_getcpuclockid(h->state->thread,&clock)) return false;
     timespec t; if(clock_gettime(clock,&t)) return false;
+#endif
     // Callers use differences divided by the host counter frequency. Keep
     // the CPU counter in the same nanosecond units as QPC.
     *out=(uint64_t)t.tv_sec*1000000000+t.tv_nsec; return true;
@@ -602,17 +697,29 @@ BOOL WaitOnAddress(volatile void *address,void *compare,size_t size,DWORD ms)
     }
     if(size!=4 || (uintptr_t)address%4) return false;
     uint32_t expected; memcpy(&expected,compare,4);
+#if defined(__APPLE__)
+    // No futex: the words wait as the 64-bit ones do.
+    auto &wait=address_wait((const void *)address);std::unique_lock<std::mutex> lock(wait.mutex);
+    auto changed=[&]{return __atomic_load_n((const volatile uint32_t *)address,__ATOMIC_ACQUIRE)!=expected;};
+    if(ms==INFINITE){wait.cv.wait(lock,changed);return true;}
+    return wait.cv.wait_for(lock,std::chrono::milliseconds(ms),changed);
+#else
     if(__atomic_load_n((const volatile uint32_t *)address,__ATOMIC_ACQUIRE)!=expected) return true;
     timespec limit{(time_t)(ms/1000),(long)(ms%1000)*1000000};
     int rc=(int)syscall(SYS_futex,address,FUTEX_WAIT_PRIVATE,expected,ms==INFINITE?nullptr:&limit,nullptr,0);
     return rc==0 || errno==EAGAIN || errno==EINTR;
+#endif
 }
 void WakeByAddressSingle(void *p) {
+#if !defined(__APPLE__)
     syscall(SYS_futex,p,FUTEX_WAKE_PRIVATE,1,nullptr,nullptr,0);
+#endif
     auto &wait=address_wait(p);{std::lock_guard<std::mutex> lock(wait.mutex);}wait.cv.notify_all();
 }
 void WakeByAddressAll(void *p) {
+#if !defined(__APPLE__)
     syscall(SYS_futex,p,FUTEX_WAKE_PRIVATE,INT_MAX,nullptr,nullptr,0);
+#endif
     auto &wait=address_wait(p);{std::lock_guard<std::mutex> lock(wait.mutex);}wait.cv.notify_all();
 }
 DWORD GetEnvironmentVariableA(const char *name,char *out,DWORD n)

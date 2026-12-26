@@ -1,11 +1,11 @@
 # Open Tourist 3 standalone port roadmap
 
-The project ships a standalone Vulkan game on Linux x64. The original game running in PCSX2 Software is the reference for gameplay, replay timing and rendering on every port. The first native ARM64 target is a MacBook with M4 Pro running macOS. The Retroid Pocket Nova follows as the second ARM64 target.
+The project ships a standalone Vulkan game on Linux x64. The original game running in PCSX2 Software is the reference for gameplay, replay timing and rendering on every port. The first native ARM64 target is a MacBook with M4 Pro running macOS; it builds and plays from source. The Retroid Pocket Nova follows as the second ARM64 target.
 
 | Order | Standalone target | Status | Acceptance on the target |
 | --- | --- | --- | --- |
 | 1 | Linux x64 | Playable and verified in Arcade on US v1.10 | Finish a multi-lap event, save, return to the menus and start another race. Measure physical steering-to-display latency and sustained frame pacing. [Arcade latency results](x64_port.md#controller-latency) |
-| 2 | MacBook with M4 Pro | Planned, first ARM64 target | Launch a native arm64 macOS executable. Mount the same disc, navigate the menus, drive a race with sound and play the wet Route 5 replay through its camera cuts. Reopen a save after relaunch. |
+| 2 | MacBook with M4 Pro | Builds and plays from source on the PAL disc; no release yet | Launch a native arm64 macOS executable. Mount the same disc, navigate the menus, drive a race with sound and play the wet Route 5 replay through its camera cuts. Reopen a save after relaunch. [State on the M4 Pro](#first-arm64-port-on-the-m4-pro-macbook) |
 | 3 | Retroid Pocket Nova | Planned, after the MacBook | Install and run a native ARM64 build on the handheld. Repeat the race and replay with built-in controls, verify suspend/resume and save persistence, and measure sustained frame times and audio underruns. |
 
 ## Current baseline
@@ -68,6 +68,17 @@ The project ships a standalone Vulkan game on Linux x64. The original game runni
 The x64 build keeps the original four-byte addresses in disc records. Decoded host pointers use the native width. Continue checking relocation, serialization and arithmetic against the existing fixtures as more game modes are exercised.
 
 ## First ARM64 port on the M4 Pro MacBook
+
+State on 2026-12-26, macOS 27.3 on an M4 Pro with the PAL disc (SCES-50294):
+
+- `macos-arm64-game` builds the game, the launcher and the application bundle with Homebrew's LLVM. All 13 disc-free CTest cases pass. The two PAL disc replays of the retail label, S-8 over 4,992 inputs and TT-1 over 2,337, match PCSX2 Software bit for bit and return on their own.
+- An arm64 macOS process cannot map the low 4 GiB. The image, the arena and the game stacks lie just above it, and a compiler pass adds the 4 GiB base wherever a four-byte EE address word becomes a pointer. [Address words on arm64 macOS](src/platform/ee_address.h)
+- Metal has no geometry shaders. The model clipper runs in the vertex stage, with fixture pictures identical to the geometry stage's. The game runs on KosmicKrisp and on MoltenVK.
+- Played by scripted input: the title, Arcade Mode through course and car selection into a race, Gran Turismo Mode to the garage, and disc replays, the wet Route 5 one (S-5) through its camera cuts. The S-8 replay ran at 108 to 115 frames a second in a 2560 x 1920 window on KosmicKrisp and 88 to 105 on MoltenVK.
+
+Open on the Mac: a race driven by hand with sound through the speakers, a controller and a wheel, a save reopened after relaunch, the S-5 picture compared with PCSX2 Software, the US disc, and a signed and notarized release.
+
+The plan the port followed:
 
 - Build the asset and arithmetic fixtures with an arm64 macOS toolchain. Exercise saved EE addresses and moved packets there. The Linux x64 executable relies on a low-address arena, compact pointer fields and a non-PIE image. Check each assumption on macOS and use explicit offsets where a native address cannot fit a game word.
 - Replace x86-specific timing, floating-point controls and SIMD where the ARM64 build reaches them. Exercise the transform, VU arithmetic and sound fixtures. Compare the rendered race and replay timing with the same PCSX2 Software captures used on Linux.

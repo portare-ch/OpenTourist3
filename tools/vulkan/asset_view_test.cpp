@@ -4,9 +4,11 @@
 #include "game/car/model/brake_file_view.h"
 #include "engine/pgl/native/pgl_commands.h"
 #include "engine/pgl/native/vif_model.h"
+#include "../linux_host/beyond_reach.h"
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <new>
 
 static bool model_test()
 {
@@ -39,10 +41,13 @@ static bool texture_test()
 {
     // Record a Tex1 whose pixel payload precedes the header. Only its table
     // addresses and VRAM state freeze at record time. The pixel bytes stay live.
-    std::array<uint8_t, 128> bytes{};
+    beyond_reach::Storage<std::array<uint8_t, 128>> storage;
+    if (!storage.object)
+        return false;
+    auto &bytes = *new (storage.object) std::array<uint8_t, 128>{};
     gt3::AssetView file{bytes.data(), bytes.size()};
-    if (sizeof(void *) == 8 && reinterpret_cast<uintptr_t>(file.data) <= UINT32_MAX) {
-        std::fprintf(stderr, "x64 fixture needs a host buffer above 4 GiB\n");
+    if (sizeof(void *) == 8 && ee_address::in_reach(file.data)) {
+        std::fprintf(stderr, "The 64-bit fixture needs a host buffer beyond the reach of an EE address word\n");
         return false;
     }
     gstex::Tex1Header header{};

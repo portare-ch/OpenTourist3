@@ -1,5 +1,6 @@
 #include "engine/pgl/vulkan/draw.h"
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 
@@ -82,11 +83,40 @@ void DrawRenderer::init(const std::vector<uint32_t> &vertex,const std::vector<ui
     view.format=VK_FORMAT_R32G32B32A32_SFLOAT;check(vkCreateBufferView(device,&view,nullptr,&dummyFloat_),"create lighting buffer view");
 }
 void DrawRenderer::init_vu1(const std::vector<uint32_t> &vertex,const std::vector<uint32_t> &geometry,
-    const std::vector<uint32_t> &direct,const std::vector<uint32_t> &flat,const std::vector<uint32_t> &smooth)
+    const std::vector<uint32_t> &direct,const std::vector<uint32_t> &flat,const std::vector<uint32_t> &smooth,
+    const std::vector<uint32_t> &clip)
 {
-    auto device=context_.device();vu1_=module(device,vertex);geometry_=module(device,geometry);
+    auto device=context_.device();vu1_=module(device,vertex);
     direct_=module(device,direct);flat_=module(device,flat);
     if(!smooth.empty())smooth_=module(device,smooth);
+    // The clipper's place: the geometry stage, or the vertex stage where the
+    // device has no geometry shaders and on macOS, where Metal has none and a
+    // driver that offers them runs each as a compute pass between the draws.
+    // GT3PC_VU1_CLIPPER=geometry or vertex chooses between the two.
+#if defined(__APPLE__)
+    bool inVertexStage=true;
+#else
+    bool inVertexStage=false;
+#endif
+    if(const char *choice=std::getenv("GT3PC_VU1_CLIPPER")){
+        if(strcmp(choice,"vertex")==0)inVertexStage=true;
+        else if(strcmp(choice,"geometry")==0)inVertexStage=false;
+    }
+    if(!context_.geometry_shader())inVertexStage=true;
+    if(inVertexStage){
+        if(clip.empty())throw std::runtime_error("This Vulkan device has no geometry shaders and the vertex-stage clipper was not built");
+        clip_=module(device,clip);
+        VkDescriptorSetLayoutBinding bindings[]={
+            {0,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_VERTEX_BIT,nullptr},
+            {1,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_VERTEX_BIT,nullptr}};
+        VkDescriptorSetLayoutCreateInfo descriptorInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        descriptorInfo.bindingCount=2;descriptorInfo.pBindings=bindings;
+        check(vkCreateDescriptorSetLayout(device,&descriptorInfo,nullptr,&clipDescriptors),"create clipper descriptor layout");
+        const VkDescriptorSetLayout sets[]={descriptors_,clipDescriptors};
+        VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};layoutInfo.setLayoutCount=2;layoutInfo.pSetLayouts=sets;
+        check(vkCreatePipelineLayout(device,&layoutInfo,nullptr,&clipLayout_),"create clipper pipeline layout");
+        vertexClipper_=true;
+    }else geometry_=module(device,geometry);
 }
 void DrawRenderer::init_effects(const std::vector<uint32_t> &vertex,const std::map<Effect,std::vector<uint32_t>> &fragments)
 {
@@ -108,25 +138,42 @@ void DrawRenderer::init_feedback(const std::vector<uint32_t> &vertex,const std::
 void DrawRenderer::begin_frame()
 {
     auto &frame=frames_[context_.frame_index()];
-    drawDescriptors_.clear();
+    drawDescriptors_.clear();clipDescriptors_.clear();
     for(auto pool:frame.pools)check(vkResetDescriptorPool(context_.device(),pool,0),"reset frame descriptors");
     frame.pool=frame.sets=frame.chunk=0;frame.offset=0;
 }
 VkDescriptorPool DrawRenderer::descriptor_pool()
 {
+    // (the storage buffers: the vertex-stage clipper's, a set for each pair of a frame's few upload chunks)
     VkDescriptorPoolSize sizes[]={{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,8192},{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,12288},
-        {VK_DESCRIPTOR_TYPE_SAMPLER,4096},{VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,8192},{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,8192}};
-    VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};info.maxSets=4096;info.poolSizeCount=5;info.pPoolSizes=sizes;
+        {VK_DESCRIPTOR_TYPE_SAMPLER,4096},{VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,8192},{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,8192},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,512}};
+    VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};info.maxSets=4096;info.poolSizeCount=6;info.pPoolSizes=sizes;
     VkDescriptorPool pool;check(vkCreateDescriptorPool(context_.device(),&info,nullptr,&pool),"create frame descriptor pool");return pool;
 }
-VkDescriptorSet DrawRenderer::descriptor_set()
+VkDescriptorSet DrawRenderer::descriptor_set(VkDescriptorSetLayout layout)
 {
     auto &frame=frames_[context_.frame_index()];
     if(frame.sets==4096){++frame.pool;frame.sets=0;}
     if(frame.pool==frame.pools.size())frame.pools.push_back(descriptor_pool());
     VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    allocate.descriptorPool=frame.pools[frame.pool];allocate.descriptorSetCount=1;allocate.pSetLayouts=&descriptors_;
+    allocate.descriptorPool=frame.pools[frame.pool];allocate.descriptorSetCount=1;allocate.pSetLayouts=layout?&layout:&descriptors_;
     VkDescriptorSet set;check(vkAllocateDescriptorSets(context_.device(),&allocate,&set),"allocate draw descriptors");++frame.sets;return set;
+}
+VkDescriptorSet DrawRenderer::clip_descriptors(VkBuffer vertices,VkBuffer indices)
+{
+    auto [entry,inserted]=clipDescriptors_.try_emplace({vertices,indices},VK_NULL_HANDLE);
+    if(!inserted)return entry->second;
+    VkDescriptorSet set=descriptor_set(clipDescriptors);
+    const VkDescriptorBufferInfo buffers[2]={{vertices,0,VK_WHOLE_SIZE},{indices,0,VK_WHOLE_SIZE}};
+    VkWriteDescriptorSet writes[2]{};
+    for(unsigned i=0;i<2;i++){
+        writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=set;writes[i].dstBinding=i;
+        writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[i].pBufferInfo=&buffers[i];
+    }
+    vkUpdateDescriptorSets(context_.device(),2,writes,0,nullptr);
+    entry->second=set;
+    return set;
 }
 DrawRenderer::Upload DrawRenderer::upload(size_t size,VkDeviceSize alignment)
 {
@@ -140,7 +187,8 @@ DrawRenderer::Upload DrawRenderer::upload(size_t size,VkDeviceSize alignment)
     if(frame.chunk==frame.chunks.size()){
         auto capacity=std::max<VkDeviceSize>(8u<<20,size);
         frame.chunks.push_back(context_.create_buffer(capacity,
-            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT|VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT|VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|
+            (vertexClipper_?VK_BUFFER_USAGE_STORAGE_BUFFER_BIT:0),
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT));
     }
     auto &buffer=frame.chunks[frame.chunk];frame.offset=aligned+size;
@@ -176,15 +224,18 @@ VkPipeline DrawRenderer::pipeline(const PipelineState &state)
     uint32_t vertexKey=state.model|(state.clip<<1)|(state.flat<<2)|(state.cull<<3)|((unsigned)state.effect<<8)|
         (state.half<<16)|(state.overlay<<17)|(state.depthFrame<<18)|(state.depthColor<<19)|
         (state.snapshotAttached<<20)|(state.feedback<<21);
+    // The clipper's stage is the same for every pipeline of a run.
+    const bool vertexClip=state.model && state.clip && vertexClipper_;
     PipelineKey key{state.colorFormat,state.depthFormat,blendKey,depthKey,vertexKey};
     auto found=pipelines_.find(key);if(found!=pipelines_.end())return found->second;
-    if(state.model && (!vu1_ || !geometry_ || !direct_ || !flat_))throw std::runtime_error("VU1 shaders have not been initialized");
+    if(state.model && (!vu1_ || !(geometry_ || clip_) || !direct_ || !flat_))throw std::runtime_error("VU1 shaders have not been initialized");
     bool full=state.effect!=Effect::None;
     if(full && (!full_ || effects_.find(state.effect)==effects_.end()))throw std::runtime_error("Post-processing shader has not been initialized");
     VkPipelineShaderStageCreateInfo stages[3]{};
     for(auto &stage:stages)stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT;stages[0].module=state.model?(state.clip?vu1_:direct_):vertex_;
     stages[0].pName=state.model?(state.clip?"vs_vu1":"vs_vu1_direct"):"vs_gs";
+    if(vertexClip){stages[0].module=clip_;stages[0].pName="vs_vu1_clip";}
     stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT;stages[1].module=state.flat?flat_:fragment_;stages[1].pName=state.flat?"ps_main_flat":"ps_main";
     // Smooth-shaded models have a pixel shader of their own: the same pixels
     // with the clipper's geometry stage (clip) and without it.
@@ -226,6 +277,12 @@ VkPipeline DrawRenderer::pipeline(const PipelineState &state)
     input.vertexBindingDescriptionCount=state.model?2:1;input.pVertexBindingDescriptions=bindings;
     input.vertexAttributeDescriptionCount=state.model?13:5;input.pVertexAttributeDescriptions=state.model?modelAttributes:gsAttributes;
     if(state.model)bindings[0].stride=sizeof(gt3vif::Vertex);
+    // The vertex-stage clipper reads its vertices itself: only the draw's record is an input.
+    VkVertexInputAttributeDescription clipAttributes[]={
+        {0,1,VK_FORMAT_R32G32B32A32_SFLOAT,0},{1,1,VK_FORMAT_R32G32B32A32_SFLOAT,16},
+        {2,1,VK_FORMAT_R32G32B32A32_SFLOAT,32},{3,1,VK_FORMAT_R32G32B32A32_SFLOAT,48}};
+    if(vertexClip){input.vertexBindingDescriptionCount=1;input.pVertexBindingDescriptions=bindings+1;
+        input.vertexAttributeDescriptionCount=4;input.pVertexAttributeDescriptions=clipAttributes;}
     if(full)input.vertexBindingDescriptionCount=input.vertexAttributeDescriptionCount=0;
     VkVertexInputAttributeDescription overlayAttributes[]={{0,0,VK_FORMAT_R32G32_SFLOAT,0},{1,0,VK_FORMAT_R8G8B8A8_UNORM,8}};
     if(state.overlay){bindings[0].stride=sizeof(OverlayVertex);input.vertexBindingDescriptionCount=1;
@@ -261,9 +318,10 @@ VkPipeline DrawRenderer::pipeline(const PipelineState &state)
     rendering.colorAttachmentCount=state.snapshotAttached?2:1;rendering.pColorAttachmentFormats=colorFormats;
     if(state.depthFrame)rendering.colorAttachmentCount=0;
     rendering.depthAttachmentFormat=state.depthFormat;
-    VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};info.pNext=&rendering;info.stageCount=state.model&&state.clip?3:2;info.pStages=stages;
+    VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};info.pNext=&rendering;info.stageCount=state.model&&state.clip&&!vertexClip?3:2;info.pStages=stages;
     info.pVertexInputState=&input;info.pInputAssemblyState=&assembly;info.pViewportState=&viewport;info.pRasterizationState=&raster;
-    info.pMultisampleState=&samples;info.pColorBlendState=&blend;info.pDepthStencilState=&depth;info.pDynamicState=&dynamics;info.layout=layout_;
+    info.pMultisampleState=&samples;info.pColorBlendState=&blend;info.pDepthStencilState=&depth;info.pDynamicState=&dynamics;
+    info.layout=vertexClip?clipLayout_:layout_;
     VkPipeline result;check(vkCreateGraphicsPipelines(context_.device(),VK_NULL_HANDLE,1,&info,nullptr,&result),"create GS Vulkan pipeline");
     pipelines_[key]=result;return result;
 }
@@ -285,6 +343,18 @@ void DrawRenderer::draw_vu1(VkCommandBuffer commands,const PipelineState &state,
 {
     if(!indexCount)return;
     auto modelState=state;modelState.model=true;
+    if(modelState.clip && vertexClipper_){
+        // 21 vertices a triangle, each reading the triangle from the uploads (vs_vu1_clip).
+        static_assert(sizeof(gt3vif::Vertex)==18*sizeof(uint32_t),"vs_vu1_clip reads a vertex as 18 words");
+        auto vertexData=upload(vertexCount*sizeof(*vertices),4);memcpy(vertexData.data,vertices,vertexCount*sizeof(*vertices));
+        const VkBuffer vertexBuffer=vertexData.buffer->buffer;const VkDeviceSize vertexOffset=vertexData.offset;
+        auto indexData=upload(indexCount*sizeof(uint32_t),4);memcpy(indexData.data,indices,indexCount*sizeof(uint32_t));
+        auto constants=vs;
+        constants.pad1=static_cast<int32_t>(vertexOffset/4);constants.pad2=static_cast<int32_t>(indexData.offset/4);
+        record(commands,modelState,nullptr,0,indexCount/3*21,&constants,sizeof(constants),&ps,sizeof(ps),
+            texture,destination,samplerState,&instance,nullptr,0,flare,clip_descriptors(vertexBuffer,indexData.buffer->buffer));
+        return;
+    }
     record(commands,modelState,vertices,vertexCount*sizeof(*vertices),vertexCount,&vs,sizeof(vs),&ps,sizeof(ps),
         texture,destination,samplerState,&instance,indices,indexCount,flare);
 }
@@ -340,7 +410,8 @@ VkDescriptorSet DrawRenderer::draw_descriptors(const DescriptorKey &key)
 void DrawRenderer::record(VkCommandBuffer commands,const PipelineState &state,const void *vertices,size_t vertexBytes,
     size_t vertexCount,const void *constants,size_t constantBytes,const void *pixels,size_t pixelBytes,
     const Image &texture,const Image *destination,SamplerState samplerState,
-    const pglr::Vu1Inst *instance,const uint32_t *indices,size_t indexCount,const Image *vertexTexture)
+    const pglr::Vu1Inst *instance,const uint32_t *indices,size_t indexCount,const Image *vertexTexture,
+    VkDescriptorSet clipSet)
 {
     if(!vertexCount)return;
     ++drawCalls_;
@@ -367,6 +438,7 @@ void DrawRenderer::record(VkCommandBuffer commands,const PipelineState &state,co
         destination && state.feedback?destination->view:VK_NULL_HANDLE,destination && snapshotCopy?destination->view:VK_NULL_HANDLE});
     vkCmdBindPipeline(commands,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline(state));
     vkCmdBindDescriptorSets(commands,VK_PIPELINE_BIND_POINT_GRAPHICS,layout_,0,1,&set,2,offsets);
+    if(clipSet)vkCmdBindDescriptorSets(commands,VK_PIPELINE_BIND_POINT_GRAPHICS,clipLayout_,1,1,&clipSet,0,nullptr);
     if(vertexBytes)vkCmdBindVertexBuffers(commands,0,1,&vb,&vertexOffset);
     if(instance){
         auto data=upload(sizeof(*instance)+sizeof(uint32_t),4);memcpy(data.data,instance,sizeof(*instance));
@@ -393,6 +465,9 @@ void DrawRenderer::shutdown()
     if(dummyUint_)vkDestroyBufferView(device,dummyUint_,nullptr);dummyUint_=VK_NULL_HANDLE;
     if(dummyFloat_)vkDestroyBufferView(device,dummyFloat_,nullptr);dummyFloat_=VK_NULL_HANDLE;context_.destroy_buffer(dummy_);
     if(layout_)vkDestroyPipelineLayout(device,layout_,nullptr);layout_=VK_NULL_HANDLE;
+    if(clipLayout_)vkDestroyPipelineLayout(device,clipLayout_,nullptr);clipLayout_=VK_NULL_HANDLE;
+    if(clipDescriptors)vkDestroyDescriptorSetLayout(device,clipDescriptors,nullptr);clipDescriptors=VK_NULL_HANDLE;
+    if(clip_)vkDestroyShaderModule(device,clip_,nullptr);clip_=VK_NULL_HANDLE;vertexClipper_=false;
     if(descriptors_)vkDestroyDescriptorSetLayout(device,descriptors_,nullptr);descriptors_=VK_NULL_HANDLE;
     if(vertex_)vkDestroyShaderModule(device,vertex_,nullptr);vertex_=VK_NULL_HANDLE;
     if(fragment_)vkDestroyShaderModule(device,fragment_,nullptr);fragment_=VK_NULL_HANDLE;

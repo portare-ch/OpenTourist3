@@ -37,7 +37,7 @@ template<class T> [[clang::noinline]] inline T * EE_PTR ee_static_address(T *p) 
 typedef unsigned char       u8;
 typedef unsigned short      u16;
 typedef unsigned int        u32;
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 // Serialized EE data aligns 64-bit words to eight bytes. Apply that alignment
 // to the game types so host libraries retain their platform ABI.
 typedef __UINT64_TYPE__ u64 __attribute__((aligned(8)));
@@ -47,7 +47,7 @@ typedef unsigned long long  u64;
 typedef signed char         s8;
 typedef signed short        s16;
 typedef signed int          s32;
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 typedef __INT64_TYPE__ s64 __attribute__((aligned(8)));
 #else
 typedef signed long long    s64;

@@ -1,11 +1,19 @@
 #include "platform/memstat.h"
 #include <cstdio>
 #include <cstring>
+#if defined(__APPLE__)
+#include "platform/macos/host_macos.h"
+#endif
 namespace memstat {
 namespace {
 void read(unsigned long *virt,unsigned long *resident,unsigned long *data)
 {
     *virt=*resident=*data=0;
+#if defined(__APPLE__)
+    // Mach reports no data segment size: the resident size stands for it.
+    macos_host::memory_megabytes(virt,resident);*data=*resident;
+    return;
+#endif
     FILE *file=fopen("/proc/self/status","r");if(!file)return;
     char line[256];unsigned long value;
     while(fgets(line,sizeof(line),file)) {

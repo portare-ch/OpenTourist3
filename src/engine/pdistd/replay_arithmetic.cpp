@@ -6,7 +6,7 @@
 #pragma STDC FENV_ACCESS ON
 
 extern "C" {
-thread_local unsigned char gt3_ee_replay_math = 0;
+__thread unsigned char gt3_ee_replay_math = 0;
 
 // PCSX2 2.8.2 runs DIV.S and SQRT.S in round-to-nearest mode. The rest
 // of the game thread runs toward zero. Restore the caller's mode before

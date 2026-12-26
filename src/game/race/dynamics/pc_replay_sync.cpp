@@ -286,8 +286,41 @@ void pc_replay_sync_begin(DynamicsConductor *dc)
     }
 }
 
+/* GT3PC_REPLAY_TRACE=<file> (no setting): the first car at every physics
+ * frame as the retail comparison takes it - its recorded input's frame
+ * number, its position and its yaw, 20 bytes a frame - for the comparison
+ * with the console's own run where no debugger may stop the game
+ * (tools/verify_disc_replay.py --trace). */
+static void trace_frame(DynamicsConductor *dc)
+{
+    static FILE *file;
+    static int asked;
+
+    if (!asked) {
+        const char *path = getenv("GT3PC_REPLAY_TRACE");
+        asked = 1;
+        if (path != NULL && *path != '\0')
+            file = fopen(path, "wb");
+    }
+    if (file == NULL)
+        return;
+    RaceCarState *car = dc->getCar(0);
+    struct {
+        s32 frame;
+        f32 pos[3];
+        f32 yaw;
+    } record;
+    record.frame = car->input->rec.rec.frames;
+    for (int i = 0; i < 3; i++)
+        record.pos[i] = car->st.pos[i];
+    record.yaw = car->st.yaw;
+    fwrite(&record, sizeof(record), 1, file);
+    fflush(file);
+}
+
 void pc_replay_sync_frame(DynamicsConductor *dc)
 {
+    trace_frame(dc);
     if (g_run == RUN_RECORD)
         keep_frame(dc);
     else if (g_run == RUN_COMPARE)

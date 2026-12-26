@@ -184,7 +184,7 @@ void init_model_renderer(gt3vk::GsRenderer &renderer)
 {
     renderer.init(code("vs_gs.spv"), code("ps_main.spv"));
     renderer.init_vu1(code("vs_vu1.spv"), code("gs_vu1.spv"), code("vs_vu1_direct.spv"), code("ps_main_flat.spv"),
-                      code("ps_model.spv"));
+                      code("ps_model.spv"), code("vs_vu1_clip.spv"));
     renderer.init_feedback(code("vs_full.spv"),code("ps_main_fb.spv"),code("ps_main_flat_fb.spv"),code("ps_snapshot.spv"),
                            code("ps_model_fb.spv"));
 }
@@ -192,7 +192,7 @@ std::vector<uint8_t> model_test(gt3vk::Context &context,bool &correct)
 {
     gt3vk::DrawRenderer renderer(context);renderer.init(code("vs_gs.spv"),code("ps_main.spv"));
     renderer.init_vu1(code("vs_vu1.spv"),code("gs_vu1.spv"),code("vs_vu1_direct.spv"),code("ps_main_flat.spv"),
-        code("ps_model.spv"));
+        code("ps_model.spv"),code("vs_vu1_clip.spv"));
     auto texture=context.create_image({2,2},VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     const uint8_t texels[]={255,0,0,128,0,255,0,128,0,0,255,128,255,255,255,128};
     gt3vif::Vertex vertices[4]{};

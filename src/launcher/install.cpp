@@ -17,7 +17,7 @@
 #include "platform/ui_text.h"  /* PC (2026-11-16): the interface's languages */
 
 #include <windows.h>
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 #include "platform/linux/host.h"
 #include <filesystem>
 #endif
@@ -332,7 +332,7 @@ std::wstring full_folder(const std::wstring &folder_in)
  * src/launcher/CMakeLists.txt). */
 constexpr const wchar_t *kDemoResource = L"GT3DEMO";
 
-#if !defined(__linux__)
+#if !defined(GT3PC_UNIX)
 BOOL CALLBACK list_demo(HMODULE, LPCWSTR, LPWSTR name, LONG_PTR names)
 {
     reinterpret_cast<std::vector<std::wstring> *>(names)->push_back(name);
@@ -356,9 +356,11 @@ bool write_demos(const std::wstring &data, bool changed, int *count, std::wstrin
                  const std::vector<std::wstring> *discFiles = nullptr)
 {
     std::vector<std::wstring> names;
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     auto resources=std::filesystem::path(linux_host::exe_folder())/"demo";
     if(!std::filesystem::is_directory(resources))resources=std::filesystem::path(linux_host::exe_folder())/"../share/gt3pc/demo";
+    // (a macOS application bundle: Contents/Resources beside Contents/MacOS)
+    if(!std::filesystem::is_directory(resources))resources=std::filesystem::path(linux_host::exe_folder())/"../Resources/demo";
     std::error_code ec;
     for(auto &entry:std::filesystem::directory_iterator(resources,ec))
         if(entry.is_regular_file())names.push_back(linux_host::wide(entry.path().filename().string()));
@@ -375,7 +377,7 @@ bool write_demos(const std::wstring &data, bool changed, int *count, std::wstrin
     }
     int written = 0;
     for (const std::wstring &name : names) {
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
         std::vector<uint8_t> resource;
         if(!read_small_file(linux_host::wide((resources/linux_host::utf8(name)).string()),16u<<20,&resource)) {
             *message=L"A bundled demo replay could not be read.";return false;

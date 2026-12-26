@@ -2,6 +2,7 @@
 #include "game/car/model/T448_strip_builder.h"
 #include "engine/pgl/G001_flare.h"
 #include "engine/pgl/native/vif_layout.h"
+#include "platform/ee_address.h"
 
 // FUNC 0x00221CA0 TStripBuilder::finish
 VifModel *TStripBuilder::finish(int mode, int scaleFlags)
@@ -10,8 +11,8 @@ VifModel *TStripBuilder::finish(int mode, int scaleFlags)
     const auto base = reinterpret_cast<uintptr_t>(head);
     auto *header = finishRelative(mode, scaleFlags);
     // Every block precedes the header. Keep packet-local offsets when the
-    // buffer lives above the EE address space (e.g. an embedded HUD dial).
-    if (reinterpret_cast<uintptr_t>(header) <= UINT32_MAX) {
+    // buffer lives beyond the EE address words' reach (e.g. an embedded HUD dial).
+    if (ee_address::in_reach(header)) {
         auto *parts = reinterpret_cast<gt3vif::VifPartRecord *>(header + 1);
         for (unsigned i = 0; i < header->nParts; ++i)
             parts[i].data += static_cast<uint32_t>(base);

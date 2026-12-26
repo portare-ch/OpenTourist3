@@ -41,7 +41,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 #include "platform/linux/host.h"
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -117,7 +117,7 @@ struct Outline {
 
 struct FontFile {
     std::string path;               /* the host path (the log) */
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     FT_Face face=nullptr;
     struct {unsigned designUnitsPerEm=0,capHeight=0,ascent=0,descent=0;} m;
 #else
@@ -166,7 +166,7 @@ struct VFace {
 constexpr uint32_t kKanjiKey = 0x10000u;
 constexpr int kTimeDash = 0x7F;             /* race_format_time's "-'--.---" */
 
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 FT_Library g_dw;
 #else
 IDWriteFactory *g_dw;
@@ -207,7 +207,7 @@ bool dw_init()
         return true;
     if (g_dwFailed)
         return false;
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     if(FT_Init_FreeType(&g_dw)!=0) {
 #else
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
@@ -238,7 +238,7 @@ FontFile *load_font(const std::string &hostPath)
     if (host_file_full_path(hostPath.c_str(), full, sizeof(full)) != 0 ||
         MultiByteToWideChar(CP_ACP, 0, full, -1, wide, 1024) <= 0)
         return nullptr;
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     FT_Face face;
     if(FT_New_Face(g_dw,linux_host::path(full).c_str(),0,&face)!=0)return nullptr;
     auto f=std::make_unique<FontFile>();f->path=hostPath;f->face=face;
@@ -296,7 +296,7 @@ FontFile *find_font(const std::string &folder, const char *name)
 
 uint16_t glyph_index(FontFile *f, uint32_t ucs)
 {
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     return (uint16_t)FT_Get_Char_Index(f->face,ucs);
 #else
     UINT16 index = 0;
@@ -309,7 +309,7 @@ uint16_t glyph_index(FontFile *f, uint32_t ucs)
 
 float glyph_advance(FontFile *f, uint16_t index)
 {
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     if(FT_Load_Glyph(f->face,index,FT_LOAD_NO_SCALE|FT_LOAD_NO_HINTING|FT_LOAD_NO_BITMAP)!=0)return 0;
     return (float)f->face->glyph->advance.x/(float)f->m.designUnitsPerEm;
 #else
@@ -321,7 +321,7 @@ float glyph_advance(FontFile *f, uint16_t index)
 }
 
 /* A glyph's outline as edges, its curves flattened. */
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 struct FontPoint {float x,y;};
 struct FontOutline {
     Outline &outline;float scale;FontPoint current{},start{};bool open=false;
@@ -1127,7 +1127,7 @@ extern "C" float pgl_vfont_kern(void *vfp, uint32_t prev, uint32_t next)
     if (it != f->kern.end()) {
         em = it->second;
     } else {
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
         FT_Vector adjustment{};
         em=FT_Get_Kerning(f->face,a.index,b.index,FT_KERNING_UNSCALED,&adjustment)==0?
             (float)adjustment.x/(float)f->m.designUnitsPerEm:0.0f;

@@ -1,5 +1,6 @@
 /* gs_tex1.cpp - 'Tex1' texture sets (see the header). */
 #include "engine/pgl/native/gs_tex1.h"
+#include "platform/ee_address.h"
 
 #include <algorithm>
 #include <cstring>
@@ -39,7 +40,7 @@ struct Resolver {
         if (ptr == 0)
             return nullptr;
         if (memory)
-            return reinterpret_cast<const uint8_t *>((uintptr_t)ptr);
+            return ee_address::pointer<const uint8_t>(ptr);
         return file.resolve(original, self, ptr, len);
     }
     /* bytes available from ptr (memory form: unknown, return want) */

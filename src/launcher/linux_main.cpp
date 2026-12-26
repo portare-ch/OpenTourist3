@@ -4,9 +4,13 @@
 #include "platform/paths.h"
 #include "platform/linux/host.h"
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <SDL3/SDL.h>
+#endif
 
 namespace {
 struct Progress:install::Listener {
@@ -19,16 +23,85 @@ struct Progress:install::Listener {
 };
 void help()
 {
+#if defined(__APPLE__)
+    puts("Open Tourist 3 macOS launcher\n"
+#else
     puts("Open Tourist 3 Linux launcher\n"
+#endif
          "  gt3launcher --install <disc.iso|disc.chd> [--data-root <folder>] [--play]\n"
          "  gt3launcher --disc <disc.iso|disc.chd> [--data-root <folder>] [--play]\n"
          "  gt3launcher --play [--data <installed data folder>]\n\n"
          "--install extracts and converts your disc. --disc prepares direct disc playback.\n"
          "Game settings and controller bindings are available in the game's F2 menu.");
 }
+#if defined(__APPLE__)
+// Opened as an application (from the Finder, the Dock or a disc image dropped
+// on its icon): play the registered disc, or ask for the disc image first.
+struct Choice {std::string file;bool done=false;};
+void chosen(void *user,const char *const *files,int)
+{
+    auto *choice=static_cast<Choice *>(user);
+    if(files && files[0])choice->file=files[0];
+    choice->done=true;
+}
+std::string disc_from_user(bool registered)
+{
+    if(!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_EVENTS))return {};
+    Choice choice;
+    // A disc image opened with the application arrives as a dropped file.
+    const Uint64 until=SDL_GetTicks()+(registered?400:150);
+    while(SDL_GetTicks()<until && choice.file.empty()){
+        SDL_Event event;
+        while(SDL_PollEvent(&event))if(event.type==SDL_EVENT_DROP_FILE && event.drop.data)choice.file=event.drop.data;
+        SDL_Delay(10);
+    }
+    if(choice.file.empty() && !registered){
+        const SDL_MessageBoxButtonData buttons[]={{SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT,1,"Choose Disc Image..."},
+            {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT,0,"Quit"}};
+        const SDL_MessageBoxData box={SDL_MESSAGEBOX_INFORMATION,nullptr,"Open Tourist 3",
+            "Open Tourist 3 plays your own Gran Turismo 3 disc.\n\nChoose its disc image (ISO or CHD). "
+            "The image stays where it is and is read from there each time you play.",2,buttons,nullptr};
+        int button=0;
+        if(SDL_ShowMessageBox(&box,&button) && button==1){
+            const SDL_DialogFileFilter filters[]={{"Disc images","iso;chd"},{"All files","*"}};
+            SDL_ShowOpenFileDialog(chosen,&choice,nullptr,filters,2,nullptr,false);
+            while(!choice.done){SDL_PumpEvents();SDL_Delay(10);}
+        }
+    }
+    SDL_Quit();
+    return choice.file;
+}
+void failed(const std::string &text)
+{
+    fprintf(stderr,"%s\n",text.c_str());
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Open Tourist 3",text.c_str(),nullptr);
+}
+int open_application(int argc,char **argv)
+{
+    const bool registered=paths::init(argc,argv);
+    const std::string image=disc_from_user(registered);
+    const auto binary=linux_host::exe_folder()+"gt3pc_vk";
+    if(!image.empty()) {
+        std::wstring message;install::DiscFolder folder;
+        const std::string root=std::filesystem::absolute(paths::game_dir()).lexically_normal().string();
+        if(install::prepare_disc(util::widen(image),util::widen(root),&folder,&message)!=install::Result::ok) {
+            failed(util::narrow(message));return 1;
+        }
+        const auto data=(std::filesystem::path(root)/"discs"/util::narrow(folder.name)).string();
+        WritePrivateProfileStringA("Game","Data",data.c_str(),paths::engine_ini_path().c_str());
+        execl(binary.c_str(),binary.c_str(),"--data",data.c_str(),(char *)nullptr);
+    }else if(registered)execl(binary.c_str(),binary.c_str(),(char *)nullptr);
+    else return 0;
+    failed("Cannot start gt3pc_vk beside the launcher.");return 1;
+}
+#endif
 }
 int main(int argc,char **argv)
 {
+#if defined(__APPLE__)
+    // (the Finder passes nothing, or its process serial number on old systems)
+    if(argc==1 || (argc==2 && strncmp(argv[1],"-psn_",5)==0))return open_application(1,argv);
+#endif
     std::string image,root,data;bool direct=false,play=false;
     for(int i=1;i<argc;i++) {
         std::string arg=argv[i];

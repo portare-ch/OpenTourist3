@@ -35,7 +35,9 @@ std::vector<int> g_refreshRates{0}; // Zero selects the display default.
 // One snapshot so the render thread never combines dimensions from different events.
 std::atomic<uint64_t> g_pixelSize{(uint64_t{640} << 32) | 480};
 std::atomic<int> g_desktopMillihz{0};
-bool g_wayland=false; // Set before starting any render or input worker.
+// A desktop window system shares the display (Wayland, Cocoa); KMS owns it.
+bool g_desktop=false; // Set before starting any render or input worker.
+const char *g_desktopName="Wayland";
 void set_pixel_size(int w, int h)
 {
     if (w > 0 && h > 0)
@@ -51,7 +53,7 @@ void update_desktop_refresh()
         const int millihz = static_cast<int>(std::lround(hz * 1000));
         const int previous = g_desktopMillihz.exchange(millihz);
         if (previous && previous != millihz)
-            pclog::write("display: Wayland refresh changed to %.3f Hz", hz);
+            pclog::write("display: %s refresh changed to %.3f Hz", g_desktopName, hz);
     }
 }
 std::atomic<bool> g_closing{false}, g_focus{true};
@@ -121,11 +123,11 @@ void event(const SDL_Event &e)
         break;
     case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
     case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
-        if (g_wayland) update_desktop_refresh();
+        if (g_desktop) update_desktop_refresh();
         break;
     case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
     case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
-        if (g_wayland && e.window.windowID == SDL_GetWindowID(g_window))
+        if (g_desktop && e.window.windowID == SDL_GetWindowID(g_window))
             g_mode = (int)(e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN ? settings::DisplayMode::borderless : settings::DisplayMode::windowed);
         break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED: g_focus=true; clear_keys(); break;
@@ -156,19 +158,23 @@ bool create(const char *title)
     std::signal(SIGINT,stop_signal);std::signal(SIGTERM,stop_signal);
     std::signal(SIGUSR1,capture_signal);
     if(!linux_host::init_video()) {pclog::write("SDL video: %s",SDL_GetError());return false;}
-    g_wayland = std::strcmp(SDL_GetCurrentVideoDriver(), "wayland") == 0;
+    g_desktop = std::strcmp(SDL_GetCurrentVideoDriver(), "wayland") == 0;
+    if (std::strcmp(SDL_GetCurrentVideoDriver(), "cocoa") == 0) {
+        g_desktop = true;
+        g_desktopName = "macOS";
+    }
     auto display=SDL_GetPrimaryDisplay();
     auto desktop=SDL_GetDesktopDisplayMode(display);
     if(!desktop){pclog::write("SDL display mode: %s",SDL_GetError());return false;}
     const auto &d = settings::display();
     SDL_WindowFlags flags = SDL_WINDOW_VULKAN;
-    if (g_wayland) {
+    if (g_desktop) {
         flags |= SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
         if (d.mode != settings::DisplayMode::windowed) flags |= SDL_WINDOW_FULLSCREEN;
     }
-    g_window=SDL_CreateWindow(title,g_wayland ? d.windowW : desktop->w,g_wayland ? d.windowH : desktop->h,flags);
+    g_window=SDL_CreateWindow(title,g_desktop ? d.windowW : desktop->w,g_desktop ? d.windowH : desktop->h,flags);
     if(!g_window) {pclog::write("SDL window: %s",SDL_GetError());return false;}
-    if (g_wayland) {
+    if (g_desktop) {
         SDL_SetWindowMinimumSize(g_window,320,240);
         g_mode = static_cast<int>(SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN
             ? settings::DisplayMode::borderless : settings::DisplayMode::windowed);
@@ -178,9 +184,9 @@ bool create(const char *title)
     int w,h;
     if (!SDL_GetWindowSizeInPixels(g_window,&w,&h)) return false;
     set_pixel_size(w,h);
-    if (g_wayland) {
+    if (g_desktop) {
         update_desktop_refresh();
-        pclog::write("display: Wayland, %s, %d x %d",SDL_GetDisplayName(display),w,h);
+        pclog::write("display: %s, %s, %d x %d",g_desktopName,SDL_GetDisplayName(display),w,h);
         return true;
     }
     int count = 0;
@@ -196,7 +202,8 @@ bool create(const char *title)
     SDL_HideCursor();return true;
 }
 HWND handle() {return g_window;}
-bool uses_wayland() {return g_wayland;}
+bool uses_desktop() {return g_desktop;}
+const char *desktop_name() {return g_desktopName;}
 double desktop_refresh_hz()
 {
     const int rate = g_desktopMillihz.load();
@@ -241,7 +248,7 @@ int run_message_loop()
         {std::lock_guard<std::mutex> lock(g_commandsMutex);commands.swap(g_commands);}
         for(auto &command:commands) command();
         settings::DisplayMode requested;
-        if (take_mode_request(&requested) && g_wayland) {
+        if (take_mode_request(&requested) && g_desktop) {
             if (requested != settings::DisplayMode::windowed && mode() == settings::DisplayMode::windowed) {
                 int w,h;
                 if (SDL_GetWindowSize(g_window,&w,&h)) settings::save_window(INT_MIN,INT_MIN,w,h);
@@ -309,10 +316,10 @@ void request_mode(settings::DisplayMode m) {g_request=(int)m;}
 void apply_mode(settings::DisplayMode m)
 {
     on_main([m] {
-        if (g_wayland) {
+        if (g_desktop) {
             const bool fullscreen = m != settings::DisplayMode::windowed;
             if (!SDL_SetWindowFullscreen(g_window, fullscreen))
-                pclog::write("Wayland fullscreen: %s",SDL_GetError());
+                pclog::write("%s fullscreen: %s",g_desktopName,SDL_GetError());
             return;
         }
         auto &d=settings::display();

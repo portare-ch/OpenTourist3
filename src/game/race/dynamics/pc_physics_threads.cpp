@@ -10,11 +10,15 @@
 #include <thread>
 
 #include <float.h>                              /* __control87_2 */
-#if defined(__linux__)
+#if defined(GT3PC_UNIX) && defined(__aarch64__)
+#include "platform/fpu.h"                       /* arm64: one control register, FPCR */
+#elif defined(GT3PC_UNIX)
 #include <fpu_control.h>
 #endif
 #include <stdlib.h>                             /* getenv, atoi */
+#if !defined(__aarch64__)
 #include <emmintrin.h>                          /* _mm_pause, _mm_getcsr, _mm_setcsr */
+#endif
 
 namespace {
 
@@ -23,7 +27,15 @@ enum { kMaxWorkers = 16 };
 /* The x87 control word bits a job takes from its caller: the exception
  * masks, the rounding and the precision.  (The SSE unit's MXCSR is copied
  * whole: its rounding, flush-to-zero and denormals-are-zero.) */
-#if defined(__linux__)
+#if defined(__aarch64__)
+/* arm64: FPCR travels in the job's csr (the rounding and the flushing; the
+ * sticky flags are in another register). */
+const unsigned int kX87Mask = 0;
+unsigned int _mm_getcsr()
+{
+    return fpu::mode();
+}
+#elif defined(GT3PC_UNIX)
 const unsigned int kX87Mask = 0x0f3f;
 #else
 const unsigned int kX87Mask = _MCW_EM | _MCW_RC | _MCW_PC;
@@ -54,9 +66,13 @@ int   g_workers = -1;                       /* -1: GT3PC_PHYSICS_THREADS not rea
 /* This thread in the FPU mode of the job's caller. */
 void use_fpu_mode(unsigned int x87, unsigned int csr)
 {
+#if defined(__aarch64__)
+    (void)x87;
+    fpu::set_mode(csr);
+#else
     unsigned int cur = 0;
 
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     fpu_control_t cw;
     _FPU_GETCW(cw);
     cw = (fpu_control_t)((cw & ~kX87Mask) | (x87 & kX87Mask));
@@ -65,6 +81,7 @@ void use_fpu_mode(unsigned int x87, unsigned int csr)
     __control87_2(x87, kX87Mask, &cur, nullptr);
 #endif
     _mm_setcsr(csr);
+#endif
 }
 
 /* Takes the job's cars until none is left. */
@@ -168,7 +185,9 @@ void pc_physics_run(PcCarJob job, void *ctx, int first, int last)
             job(ctx, i);
         return;
     }
-#if defined(__linux__)
+#if defined(__aarch64__)
+    x87 = 0;
+#elif defined(GT3PC_UNIX)
     fpu_control_t cw;
     _FPU_GETCW(cw);
     x87 = cw;

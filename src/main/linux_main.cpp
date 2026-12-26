@@ -6,6 +6,7 @@
 #include "platform/crash.h"
 #include "platform/gamepad.h"
 #include "platform/gpu.h"
+#include "platform/ee_address.h"
 #include "platform/heap_arena.h"
 #include "platform/log.h"
 #include "platform/overlay.h"
@@ -28,7 +29,13 @@
 #include <thread>
 #include <vector>
 #include <poll.h>
+#if defined(__APPLE__)
+#include "platform/macos/host_macos.h"
+#define GT3PC_HOST_NAME "macOS"
+#else
 #include <sys/syscall.h>
+#define GT3PC_HOST_NAME "Linux"
+#endif
 #include <unistd.h>
 
 int gt3_main(int,char **);
@@ -38,10 +45,13 @@ std::atomic<int> replay_status{0};
 int video_info()
 {
     bool kms=false;
-    puts("Open Tourist 3 native Linux video backends:");
+    puts("Open Tourist 3 native " GT3PC_HOST_NAME " video backends:");
     for(int i=0;i<SDL_GetNumVideoDrivers();i++){
         auto driver=SDL_GetVideoDriver(i);printf("  %s\n",driver);
         if(strcmp(driver,"kmsdrm")==0)kms=true;
+#if defined(__APPLE__)
+        if(strcmp(driver,"cocoa")==0)kms=true; // the one display backend of macOS
+#endif
     }
     std::ifstream active("/sys/class/tty/tty0/active");std::string terminal;
     if(active>>terminal)printf("Active console: %s\n",terminal.c_str());
@@ -67,8 +77,12 @@ void game_main(void *replay)
 void wait_previous(int argc,char **argv)
 {
     for(int i=1;i+1<argc;i++)if(strcmp(argv[i],"--restart-after")==0){
+#if defined(__APPLE__)
+        macos_host::wait_for_exit(atoi(argv[i+1]),15000);break;
+#else
         int fd=(int)syscall(SYS_pidfd_open,atoi(argv[i+1]),0);
         if(fd>=0){pollfd p{fd,POLLIN,0};poll(&p,1,15000);close(fd);}break;
+#endif
     }
 }
 void restart(int argc,char **argv)
@@ -81,7 +95,12 @@ void restart(int argc,char **argv)
     if(system_menu::restart_as_new_game())args.emplace_back("--new-game");
     args.emplace_back("--restart-after");args.push_back(std::to_string(getpid()));
     std::vector<char *> values;for(auto &arg:args)values.push_back(arg.data());values.push_back(nullptr);
+#if defined(__APPLE__)
+    const std::string self=macos_host::executable_path();
+    if(fork()==0){execv(self.c_str(),values.data());_exit(127);}
+#else
     if(fork()==0){execv("/proc/self/exe",values.data());_exit(127);}
+#endif
 }
 void renderer_test()
 {
@@ -106,7 +125,11 @@ void renderer_test()
     gpu::clear(clear);
     if(!overlay::begin())pclog::fatal("renderer test: overlay initialization failed");
     overlay::rect(32,32,440,100,overlay::rgba(20,40,70,255));
+#if defined(__APPLE__)
+    overlay::text(48,55,3,"OPEN TOURIST 3 / NATIVE MACOS",overlay::rgba(240,245,255,255));
+#else
     overlay::text(48,55,3,"OPEN TOURIST 3 / NATIVE LINUX",overlay::rgba(240,245,255,255));
+#endif
     overlay::end(backbuffer);
     unsigned width,height;
     int outputWidth,outputHeight;gpu::backbuffer_size(&outputWidth,&outputHeight);
@@ -125,10 +148,22 @@ void renderer_test()
 }
 int main(int argc,char **argv)
 {
+#if defined(GT3PC_EE_ADDRESS_BASE)
+    // The game's 32-bit address words reach the image when the kernel has
+    // loaded it just above 4 GiB, as it always has.
+    if(!ee_address::reserve() || !ee_address::representable(&exit_status,sizeof(exit_status))){
+        fputs("Open Tourist 3: the program was not loaded where the game's 32-bit address words reach.\n",stderr);
+        return 1;
+    }
+#endif
     bool test=false;
     char *replay=nullptr;
     for(int i=1;i<argc;i++){
-        if(strcmp(argv[i],"--help")==0){puts("Open Tourist 3 (native Linux)\nUse a Wayland desktop or an active KMS/DRM text console.\n  --data <folder>       installed game data\n  --shared <folder>     settings directory\n  --new-game            skip save autoload\n  --video-info          list built video backends and DRM devices\n  --renderer-test       draw and present a Vulkan test frame\n  --test-replay <file>  play a recorded replay from the disc\n  --run-for <seconds>   close after a bounded test run\n  --capture-on-exit     request a screenshot before the test ends");return 0;}
+        if(strcmp(argv[i],"--help")==0){puts("Open Tourist 3 (native " GT3PC_HOST_NAME ")\n"
+#if !defined(__APPLE__)
+            "Use a Wayland desktop or an active KMS/DRM text console.\n"
+#endif
+            "  --data <folder>       installed game data\n  --shared <folder>     settings directory\n  --new-game            skip save autoload\n  --video-info          list built video backends and DRM devices\n  --renderer-test       draw and present a Vulkan test frame\n  --test-replay <file>  play a recorded replay from the disc\n  --run-for <seconds>   close after a bounded test run\n  --capture-on-exit     request a screenshot before the test ends");return 0;}
         if(strcmp(argv[i],"--test-replay")==0){
             if(i+1==argc || !argv[i+1][0] || argv[i+1][0]=='-'){fputs("--test-replay requires a disc file\n",stderr);return 2;}
             replay=argv[++i];
@@ -147,7 +182,7 @@ int main(int argc,char **argv)
     bool data=paths::init(argc,argv);
     if(!data && !test){fprintf(stderr,"%s\n",paths::init_error().c_str());return 1;}
     std::error_code ec;std::filesystem::rename(paths::game_dir()+"gt3pc.log",paths::game_dir()+"gt3pc.prev.log",ec);
-    pclog::open((paths::game_dir()+"gt3pc.log").c_str());pclog::write("Open Tourist 3 (native Linux)");
+    pclog::open((paths::game_dir()+"gt3pc.log").c_str());pclog::write("Open Tourist 3 (native " GT3PC_HOST_NAME ")");
     uint32_t heapSize;heap_arena(&heapSize);
     for(int i=1;i<argc;i++)if(strcmp(argv[i],"--new-game")==0)system_menu::set_new_game_run();
     settings::load();sched::init();
@@ -168,14 +203,14 @@ int main(int argc,char **argv)
     // Game workers live until process exit. Finish their GPU work and keep
     // them outside Vulkan while exit handlers tear down the driver and layers.
     std::unique_lock<std::recursive_mutex> stopRendering(gpu::mutex(), std::defer_lock);
-    if (window::uses_wayland()) {
+    if (window::uses_desktop()) {
         // FIFO presentation can wait indefinitely for a compositor frame callback
         // on a hidden workspace. Settings, play time, audio and input are closed
         // above. If the driver is still inside present, leave teardown to process exit.
         const Uint64 deadline = SDL_GetTicks() + 500;
         while (!stopRendering.try_lock()) {
             if (SDL_GetTicks() >= deadline) {
-                pclog::write("Wayland: exiting with rendering still in flight");
+                pclog::write("%s: exiting with rendering still in flight", window::desktop_name());
                 fflush(nullptr);
                 std::_Exit(code);
             }

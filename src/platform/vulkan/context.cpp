@@ -135,11 +135,20 @@ void Context::init(SDL_Window *window,bool validation,bool vsync)
         extensions.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
         debugInfo.pNext=&validationFeatures;
     }
+    // A loader hides drivers that implement the portability subset (MoltenVK) unless asked for them.
+    check(vkEnumerateInstanceExtensionProperties(nullptr,&count,nullptr),"count instance extensions");
+    std::vector<VkExtensionProperties> instanceExtensions(count);
+    check(vkEnumerateInstanceExtensionProperties(nullptr,&count,instanceExtensions.data()),"list instance extensions");
+    instanceExtensions.resize(count);
+    const bool portability=std::any_of(instanceExtensions.begin(),instanceExtensions.end(),[](auto &e){
+        return strcmp(e.extensionName,VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)==0;});
+    if(portability)extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName="Open Tourist 3";app.applicationVersion=1;app.pEngineName="Open Tourist 3 Vulkan";app.apiVersion=VK_API_VERSION_1_4;
     VkInstanceCreateInfo instanceInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     instanceInfo.pApplicationInfo=&app;instanceInfo.enabledExtensionCount=(uint32_t)extensions.size();instanceInfo.ppEnabledExtensionNames=extensions.data();
     instanceInfo.enabledLayerCount=(uint32_t)layers.size();instanceInfo.ppEnabledLayerNames=layers.data();
+    if(portability)instanceInfo.flags|=VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     if(validation)instanceInfo.pNext=&debugInfo;
     check(vkCreateInstance(&instanceInfo,nullptr,&instance_),"create Vulkan 1.4 instance");
     if((hizDisabled_=disable_radv_hiz(instance_))){
@@ -157,6 +166,21 @@ void Context::init(SDL_Window *window,bool validation,bool vsync)
     check(vkEnumeratePhysicalDevices(instance_,&count,nullptr),"enumerate physical devices");
     std::vector<VkPhysicalDevice> devices(count);
     check(vkEnumeratePhysicalDevices(instance_,&count,devices.data()),"enumerate physical devices");
+    // One GPU can appear once for each driver (macOS: KosmicKrisp and MoltenVK).
+    // GT3PC_VULKAN_DRIVER names the one to take; otherwise a driver that reads
+    // attachments in the pass comes before MoltenVK, which cannot (local_read).
+    auto rank=[](VkPhysicalDevice device){
+        VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};properties.pNext=&driver;
+        vkGetPhysicalDeviceProperties2(device,&properties);
+        if(const char *wanted=std::getenv("GT3PC_VULKAN_DRIVER");wanted && *wanted){
+            std::string name=driver.driverName,want=wanted;
+            for(auto *text:{&name,&want})for(auto &c:*text)c=(char)tolower((unsigned char)c);
+            return name.find(want)==name.npos ? 2 : 0;
+        }
+        return driver.driverID==VK_DRIVER_ID_MOLTENVK ? 1 : 0;
+    };
+    std::stable_sort(devices.begin(),devices.end(),[&](auto a,auto b){return rank(a)<rank(b);});
     for(auto candidate:devices){
         VkPhysicalDeviceProperties props;vkGetPhysicalDeviceProperties(candidate,&props);
         if(props.apiVersion<VK_API_VERSION_1_4)continue;
@@ -178,6 +202,16 @@ void Context::init(SDL_Window *window,bool validation,bool vsync)
         throw std::runtime_error("Vulkan dynamic rendering, synchronization2, timeline semaphores and shader demote are required");
     // Enable only the queried features used by this backend.
     localRead_=features14.dynamicRenderingLocalRead && features.features.independentBlend;
+    {
+        // Reading the destination in the pass attaches its snapshot as a second
+        // colour target. Metal's own pipelines refuse dual-source blending beside
+        // a second target, and MoltenVK builds exactly those.
+        VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};properties.pNext=&driver;
+        vkGetPhysicalDeviceProperties2(physical_,&properties);
+        if(driver.driverID==VK_DRIVER_ID_MOLTENVK)localRead_=false;
+        driverName_=driver.driverName;
+    }
     VkPhysicalDeviceVulkan14Features enable14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
     enable14.dynamicRenderingLocalRead=features14.dynamicRenderingLocalRead;
     VkPhysicalDeviceVulkan13Features enable13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
@@ -185,8 +219,10 @@ void Context::init(SDL_Window *window,bool validation,bool vsync)
     enable13.shaderDemoteToHelperInvocation=VK_TRUE;enable13.pNext=&enable14;
     VkPhysicalDeviceVulkan12Features enable12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     enable12.timelineSemaphore=VK_TRUE;enable12.pNext=&enable13;
-    if(!features.features.dualSrcBlend || !features.features.geometryShader)
-        throw std::runtime_error("The game renderer requires Vulkan dual-source blending and geometry shaders");
+    if(!features.features.dualSrcBlend)
+        throw std::runtime_error("The game renderer requires Vulkan dual-source blending");
+    // Without geometry shaders the VU1 clipper runs in the vertex stage (DrawRenderer::init_vu1).
+    geometryShader_=features.features.geometryShader;
     VkPhysicalDeviceFeatures base{};base.samplerAnisotropy=features.features.samplerAnisotropy;
     base.dualSrcBlend=features.features.dualSrcBlend;base.independentBlend=features.features.independentBlend;
     base.sampleRateShading=features.features.sampleRateShading;
@@ -195,6 +231,14 @@ void Context::init(SDL_Window *window,bool validation,bool vsync)
     VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     queueInfo.queueFamilyIndex=queueFamily_;queueInfo.queueCount=1;queueInfo.pQueuePriorities=&priority;
     std::vector<const char *> deviceExtensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    // A device that implements only the portability subset must be told that the application knows.
+    uint32_t deviceExtensionCount=0;
+    check(vkEnumerateDeviceExtensionProperties(physical_,nullptr,&deviceExtensionCount,nullptr),"count device extensions");
+    std::vector<VkExtensionProperties> deviceExtensionList(deviceExtensionCount);
+    check(vkEnumerateDeviceExtensionProperties(physical_,nullptr,&deviceExtensionCount,deviceExtensionList.data()),"list device extensions");
+    deviceExtensionList.resize(deviceExtensionCount);
+    const bool portabilitySubset=std::any_of(deviceExtensionList.begin(),deviceExtensionList.end(),[](auto &e){
+        return strcmp(e.extensionName,"VK_KHR_portability_subset")==0;});
 #ifdef GT3PC_FSR4
     // Query the exact compute features used by AMD's SDK, including its RDNA 4 FP8 kernels.
     uint32_t extensionCount=0;
@@ -233,6 +277,7 @@ void Context::init(SDL_Window *window,bool validation,bool vsync)
     if(fsrFeatures_){deviceInfo.pNext=&features;deviceInfo.pEnabledFeatures=nullptr;}
     else deviceExtensions.resize(1);
 #endif
+    if(portabilitySubset)deviceExtensions.push_back("VK_KHR_portability_subset");
     deviceInfo.enabledExtensionCount=deviceExtensions.size();deviceInfo.ppEnabledExtensionNames=deviceExtensions.data();
     check(vkCreateDevice(physical_,&deviceInfo,nullptr,&device_),"create Vulkan device");
     vkGetDeviceQueue(device_,queueFamily_,0,&queue_);
@@ -249,7 +294,7 @@ void Context::init(SDL_Window *window,bool validation,bool vsync)
         check(vkCreateSemaphore(device_,&semaphoreInfo,nullptr,&frame.acquired),"create acquire semaphore");
     }
     create_swapchain();
-    fprintf(stderr,"Vulkan 1.4: %s, %s %ux%u, %zu swapchain images\n",properties_.deviceName,strcmp(SDL_GetCurrentVideoDriver(),"kmsdrm")==0 ? "KMS" : SDL_GetCurrentVideoDriver(),extent_.width,extent_.height,images_.size());
+    fprintf(stderr,"Vulkan 1.4: %s (%s), %s %ux%u, %zu swapchain images\n",properties_.deviceName,driverName_.c_str(),strcmp(SDL_GetCurrentVideoDriver(),"kmsdrm")==0 ? "KMS" : SDL_GetCurrentVideoDriver(),extent_.width,extent_.height,images_.size());
 }
 
 void Context::wait_idle(){if(device_)check(vkDeviceWaitIdle(device_),"wait for Vulkan device");}
