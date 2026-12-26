@@ -22,7 +22,7 @@ CallbackItem::CallbackItem(int itemCount, int (*select)(void *ctx), void *select
     callback = select;
     ctx = selectCtx;
     current = -1;
-    items = (Item **)menu_heap_allocate(count * 4, 0x10);   /* PC: never full (ROADMAP 18) */
+    items = (Item **)menu_heap_allocate(count * sizeof(Item *), 0x10);   /* PC: never full (ROADMAP 18) */
     for (int i = 0; i < count; i++)
         items[i] = 0;
 }
