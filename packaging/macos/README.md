@@ -14,9 +14,17 @@
 
 The build takes KosmicKrisp from the Vulkan SDK (`GT3PC_KOSMICKRISP_LIBRARY`) and MoltenVK from `GT3PC_MOLTENVK_LIBRARY` when set. KosmicKrisp needs macOS 26 and Metal 4. MoltenVK runs on macOS 14 and 15 too. With both in the bundle the game takes KosmicKrisp where it runs. Metal has no geometry shaders, so the model clipper runs in the vertex stage on both (`vs_vu1_clip` in `src/engine/pgl/native/shaders/pgl.hlsl`).
 
+## Diagnostic build
+
+`-DGT3PC_EE_CHECKS=ON` builds the game with calls to a reporter before the operations that can go wrong without a fault on arm64 ([what it reports](../../src/platform/macos/ee_checks.cpp)). Each place is named once on stderr with its offset in the image, which `atos -o gt3pc_vk -l <load address>` turns into a source line. Use a build folder of its own; the game runs noticeably slower.
+
+`GT3PC_WINDOW_HIDDEN=1` with `SDL_MAC_BACKGROUND_APP=1` runs the game in a window the desktop never shows, for scripted runs: `--test-replay`, or `--test-keys "seconds:key,seconds:key:held"` with `--run-for`. CTest's retail label uses it.
+
+`GT3PC_AUDIO_TIMING=1` logs every 10 s how much sound the output device took and how little was left queued. A device that takes less than 10 s of sound in 10 s plays gaps.
+
 ## Release checks
 
-1. Run CTest. With a prepared PAL disc folder in `GT3PC_TEST_PAL_DISC`, `ctest -L retail` compares two disc replays with PCSX2 Software bit for bit.
+1. Run CTest. With a prepared PAL disc folder in `GT3PC_TEST_PAL_DISC`, `ctest -L retail` compares two disc replays with PCSX2 Software bit for bit, in a hidden window.
 2. Install into an empty folder. `codesign --verify --deep --strict "Open Tourist 3.app"` must pass.
 3. From a shell without the Vulkan SDK's environment and with fresh `XDG_DATA_HOME` and `XDG_CONFIG_HOME`, run `Contents/MacOS/gt3pc_vk --renderer-test`, register a disc with `Contents/MacOS/gt3launcher --disc`, then run `gt3pc_vk --test-replay demo/AT010001_p` on PAL. Confirm the game returns zero and the log names the expected driver.
 4. Repeat step 3 with `GT3PC_VULKAN_DRIVER=moltenvk` when the bundle carries MoltenVK.

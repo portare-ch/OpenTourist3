@@ -8,16 +8,36 @@
 // unmapped.  There the same objects lie in [4 GiB, 6 GiB) and an EE address
 // word is the low half of the native address (platform/ee_address.h).
 //
-// This pass runs before Clang optimizes a game or engine translation unit:
+// This pass runs before Clang optimizes a translation unit of the port:
 //   - a compact pointer converted to a native one gets the 4 GiB base, as does
 //     every load, store, call and memory intrinsic through a compact pointer;
-//   - an integer converted to a native pointer gets the base when its value is
-//     an EE address word (64 KiB up to 4 GiB).
-// Null stays null and small integers kept in pointers stay as they are.  The
-// other direction needs no change: truncation yields the word.
+//   - an integer converted to a native pointer gets the base;
+// both when the value is an EE address word, 64 KiB up to 4 GiB.  Null stays
+// null and the small integers kept in pointers stay as they are.  The other
+// direction needs no change: truncation yields the word.
+//
+// It also keeps one conversion as the EE and x86-64 do it.  A float cast to
+// an integer type narrower than int is undefined in C outside the type's
+// range.  egcs and x86-64 Clang convert to a signed 32-bit integer and cut
+// it, so the value wraps ((u8)-2.0f is 254).  arm64 Clang converts an
+// unsigned type with an instruction that gives 0 for every negative value,
+// and leaves either kind's result uncut in its register, where the code after
+// it takes the high bits for zeros or sign bits.  The pass writes the signed
+// 32-bit conversion and the cut out.
+//
+// Built with GT3_EE_CHECKS (cmake -DGT3PC_EE_CHECKS=ON, a diagnostic build) the
+// pass also calls the reporter of src/platform/macos/ee_checks.cpp where the
+// program can go wrong without a fault: before an address is cut to a word or
+// to a 32-bit integer, before a float becomes an integer, and before an
+// integer division.  The reporter names each place once, when its value is
+// one that an EE address word cannot hold or that x86-64 and arm64 convert
+// differently.  With GT3_EE_LIST set in the compiler's environment it also
+// lists, on stderr, each place an integer becomes a native pointer: the
+// places where the base is added by the value alone.
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/Constants.h>
+#include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/IntrinsicInst.h>
@@ -25,6 +45,8 @@
 #include <llvm/IR/Module.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/ErrorHandling.h>
+#include <llvm/Support/raw_ostream.h>
+#include <cstdlib>
 #if __has_include(<llvm/Plugins/PassPlugin.h>)
 #include <llvm/Plugins/PassPlugin.h>
 #else
@@ -49,21 +71,20 @@ bool nativePointer(Type *type)
     return type->isPointerTy() && type->getPointerAddressSpace() == 0;
 }
 
-// The native pointer of a compact one.
-Value *widen(IRBuilderBase &ir, Value *word)
-{
-    Value *raw = ir.CreatePtrToInt(word, ir.getInt32Ty());
-    Value *address = ir.CreateOr(ir.CreateZExt(raw, ir.getInt64Ty()), ir.getInt64(Base));
-    return ir.CreateSelect(ir.CreateICmpEQ(raw, ir.getInt32(0)),
-                           ConstantPointerNull::get(ir.getPtrTy()), ir.CreateIntToPtr(address, ir.getPtrTy()));
-}
-
-// The integer of a native pointer made from `value`.
+// The integer of a native pointer made from `value`: with the base when it
+// is an EE address word.
 Value *based(IRBuilderBase &ir, Value *value)
 {
     Value *wide = ir.CreateZExtOrTrunc(value, ir.getInt64Ty());
     Value *word = ir.CreateICmpULT(ir.CreateSub(wide, ir.getInt64(Lowest)), ir.getInt64(Base - Lowest));
     return ir.CreateSelect(word, ir.CreateOr(wide, ir.getInt64(Base)), wide);
+}
+
+// The native pointer of a compact one, by the same rule: a field's null or
+// small sentinel compares equal to the same constant made from an integer.
+Value *widen(IRBuilderBase &ir, Value *word)
+{
+    return ir.CreateIntToPtr(based(ir, ir.CreatePtrToInt(word, ir.getInt32Ty())), ir.getPtrTy());
 }
 
 bool wideningCast(const Value *value)
@@ -89,6 +110,68 @@ bool accessesMemory(Intrinsic::ID id)
     }
 }
 
+#ifdef GT3_EE_CHECKS
+bool reporter(const Function &function)
+{
+    return function.getName().starts_with("gt3_ee_check");
+}
+
+void report(Module &module, Instruction &inst, const char *name, std::initializer_list<Value *> arguments)
+{
+    SmallVector<Type *, 2> types;
+    for (Value *argument : arguments)
+        types.push_back(argument->getType());
+    FunctionCallee callee = module.getOrInsertFunction(
+        name, FunctionType::get(Type::getVoidTy(module.getContext()), types, false));
+    IRBuilder<> ir(&inst);
+    ir.CreateCall(callee, ArrayRef<Value *>(arguments.begin(), arguments.size()));
+}
+
+// The diagnostic calls, placed before the instruction they describe.
+void probe(Module &module, Instruction &inst)
+{
+    IRBuilder<> ir(&inst);
+    Type *type = inst.getType();
+    switch (inst.getOpcode()) {
+    case Instruction::AddrSpaceCast:
+        if (compact(&inst) && nativePointer(inst.getOperand(0)->getType()))
+            report(module, inst, "gt3_ee_check_word", {inst.getOperand(0)});
+        break;
+    case Instruction::PtrToInt:
+        if (nativePointer(inst.getOperand(0)->getType()) && type->isIntegerTy() && type->getIntegerBitWidth() <= 32)
+            report(module, inst, "gt3_ee_check_integer", {inst.getOperand(0)});
+        break;
+    case Instruction::IntToPtr:
+        if (nativePointer(type) && getenv("GT3_EE_LIST")) {
+            // (the line's own file: an inlined header's, not the translation unit's)
+            const DebugLoc &where = inst.getDebugLoc();
+            errs() << "ee list: integer to pointer at ";
+            if (where)
+                errs() << where->getDirectory() << '/' << where->getFilename() << ':' << where.getLine();
+            else
+                errs() << module.getSourceFileName() << ":0";
+            errs() << " in " << inst.getFunction()->getName() << '\n';
+        }
+        break;
+    case Instruction::FPToUI:
+    case Instruction::FPToSI:
+        if (type->isIntegerTy() && inst.getOperand(0)->getType()->isFloatingPointTy()) {
+            Value *value = ir.CreateFPCast(inst.getOperand(0), ir.getDoubleTy());
+            report(module, inst, inst.getOpcode() == Instruction::FPToUI ? "gt3_ee_check_unsigned" : "gt3_ee_check_signed",
+                   {value, ir.getInt32(type->getIntegerBitWidth())});
+        }
+        break;
+    case Instruction::SDiv:
+    case Instruction::UDiv:
+    case Instruction::SRem:
+    case Instruction::URem:
+        if (type->isIntegerTy() && type->getIntegerBitWidth() <= 64 && !isa<Constant>(inst.getOperand(1)))
+            report(module, inst, "gt3_ee_check_divisor", {ir.CreateZExt(inst.getOperand(1), ir.getInt64Ty())});
+        break;
+    }
+}
+#endif
+
 class EeAddress : public PassInfoMixin<EeAddress> {
 public:
     PreservedAnalyses run(Module &module, ModuleAnalysisManager &)
@@ -103,6 +186,13 @@ public:
             SmallVector<Instruction *, 64> work;
             for (Instruction &inst : instructions(function))
                 work.push_back(&inst);
+#ifdef GT3_EE_CHECKS
+            if (!reporter(function))
+                for (Instruction *inst : work) {
+                    probe(module, *inst);
+                    changed = true;
+                }
+#endif
             for (Instruction *inst : work)
                 changed |= rewrite(module, *inst);
         }
@@ -159,6 +249,16 @@ private:
             if (nativePointer(inst.getType())) {
                 IRBuilder<> ir(&inst);
                 inst.setOperand(0, based(ir, inst.getOperand(0)));
+                return true;
+            }
+            break;
+        case Instruction::FPToUI:
+        case Instruction::FPToSI:
+            // (the signed 32-bit conversion, cut: the EE's and x86-64's result)
+            if (inst.getType()->isIntegerTy() && inst.getType()->getIntegerBitWidth() < 32) {
+                IRBuilder<> ir(&inst);
+                inst.replaceAllUsesWith(ir.CreateTrunc(ir.CreateFPToSI(inst.getOperand(0), ir.getInt32Ty()), inst.getType()));
+                inst.eraseFromParent();
                 return true;
             }
             break;

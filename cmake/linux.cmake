@@ -26,7 +26,7 @@ target_link_libraries(gt3_linux_host PUBLIC SDL3::SDL3 Threads::Threads)
 if(GT3PC_MACOS)
     # The arena and the game stacks within the EE address words' reach.
     target_sources(gt3_linux_host PRIVATE platform/macos/ee_address.cpp platform/macos/host_macos.cpp)
-    target_link_libraries(gt3_linux_host PUBLIC iconv)
+    target_link_libraries(gt3_linux_host PUBLIC iconv "-framework CoreFoundation")
     target_sources(schedtest PRIVATE ${GT3PC_ROOT}/src/platform/macos/ee_address.cpp)
 endif()
 
@@ -143,11 +143,11 @@ if(BUILD_TESTING)
     add_test(NAME scheduler COMMAND schedtest)
     set_tests_properties(linux_host scheduler linux_video_backends controller_tick PROPERTIES TIMEOUT 30)
 
-    # The retail comparisons draw on a free console on Linux and in a window on
-    # macOS. There the game traces its replay itself: GDB does not run on arm64
-    # macOS and a debugger needs Developer Mode.
+    # The retail comparisons draw on a free console on Linux and into a window
+    # the desktop never shows on macOS. There the game traces its replay itself:
+    # GDB does not run on arm64 macOS and a debugger needs Developer Mode.
     if(GT3PC_MACOS)
-        set(GT3PC_RETAIL_TEST_ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
+        set(GT3PC_RETAIL_TEST_ENVIRONMENT "SDL_AUDIO_DRIVER=dummy;GT3PC_WINDOW_HIDDEN=1;SDL_MAC_BACKGROUND_APP=1")
         set(GT3PC_REPLAY_PROBE --trace)
     else()
         set(GT3PC_RETAIL_TEST_ENVIRONMENT "SDL_VIDEO_DRIVER=kmsdrm;SDL_AUDIO_DRIVER=dummy")

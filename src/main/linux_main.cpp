@@ -42,6 +42,15 @@ int gt3_main(int,char **);
 namespace {
 int exit_status=EXIT_FAILURE;
 std::atomic<int> replay_status{0};
+// A game opened from the Finder has no terminal to say why it could not start.
+void startup_failure(const char *text)
+{
+#if defined(__APPLE__)
+    if(!isatty(STDERR_FILENO))SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Open Tourist 3",text,nullptr);
+#else
+    (void)text;
+#endif
+}
 int video_info()
 {
     bool kms=false;
@@ -180,16 +189,20 @@ int main(int argc,char **argv)
     std::atexit([]{std::_Exit(exit_status);});
     wait_previous(argc,argv);crash::install();
     bool data=paths::init(argc,argv);
-    if(!data && !test){fprintf(stderr,"%s\n",paths::init_error().c_str());return 1;}
+    if(!data && !test){fprintf(stderr,"%s\n",paths::init_error().c_str());startup_failure(paths::init_error().c_str());return 1;}
     std::error_code ec;std::filesystem::rename(paths::game_dir()+"gt3pc.log",paths::game_dir()+"gt3pc.prev.log",ec);
     pclog::open((paths::game_dir()+"gt3pc.log").c_str());pclog::write("Open Tourist 3 (native " GT3PC_HOST_NAME ")");
     uint32_t heapSize;heap_arena(&heapSize);
     for(int i=1;i<argc;i++)if(strcmp(argv[i],"--new-game")==0)system_menu::set_new_game_run();
     settings::load();sched::init();
     if(!test){play_time::start();gt3media::still_cache_prepare();}
-    if(!window::create("Open Tourist 3"))pclog::fatal("Could not open the %s display: %s",linux_host::video_driver(),SDL_GetError());
+    if(!window::create("Open Tourist 3")){
+        startup_failure("Open Tourist 3 could not open its window.");
+        pclog::fatal("Could not open the %s display: %s",linux_host::video_driver(),SDL_GetError());
+    }
     if(!gpu::init(window::handle())){
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        startup_failure(("Open Tourist 3 could not start its Vulkan renderer. The log has the reason:\n"+paths::game_dir()+"gt3pc.log").c_str());
         pclog::fatal("could not initialize the native Vulkan renderer");
     }
     std::thread diagnostic;
