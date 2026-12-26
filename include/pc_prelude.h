@@ -8,9 +8,13 @@
 #define PC_PRELUDE_H
 
 #include <stdint.h>
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 #include <strings.h>
+#if defined(__aarch64__)
+#include "platform/linux/compat/intrin.h"   /* (the x86 names the sources use, on arm64) */
+#else
 #include <x86intrin.h>
+#endif
 #define _stricmp strcasecmp
 #define _strnicmp strncasecmp
 #define _byteswap_ulong __builtin_bswap32

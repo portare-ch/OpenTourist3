@@ -18,11 +18,13 @@
 #include "platform/crash.h"                 /* log_stack (log_threads) */
 #include "platform/log.h"
 
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 #include "platform/fpu.h"
 #include <pthread.h>
 #if defined(GT3PC_X64_GAME)
+#include "platform/ee_address.h"
 #include <cerrno>
+#include <memory>
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -86,7 +88,7 @@ struct Thread {
     int  generation = 0;          /* bumped at each start / termination */
     int  diCount = 0;             /* DI depth of the thread */
     double delayUntil = 0;
-#if !defined(__linux__)
+#if !defined(GT3PC_UNIX)
     HANDLE native = nullptr;      /* its last native thread (log_threads) */
 #endif
     std::condition_variable cv;
@@ -152,7 +154,7 @@ bool g_intcEnabled[16];
 int  g_nextHandlerId = 1;
 std::vector<Alarm> g_alarms;
 int  g_nextAlarmId = 1;
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 std::mutex g_timerMutex;
 std::condition_variable g_timerWake;
 bool g_timerPending = false;
@@ -348,7 +350,7 @@ Sema *sema_of(int sid)
  * around themselves (platform/fpu.h). */
 void set_game_fpu_mode()
 {
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     fpu::set_game_mode();
 #else
     unsigned int cw;
@@ -389,18 +391,45 @@ struct GameStack {
     pthread_t thread;
     void *mapping;
     size_t length;
+#if defined(GT3PC_EE_ADDRESS_BASE)
+    std::shared_ptr<std::atomic<bool>> finished; // macOS cannot ask whether a thread has ended
+#endif
 };
 std::vector<GameStack> gameStacks; // protected by g_mtx
+#if defined(GT3PC_EE_ADDRESS_BASE)
+struct NativeStart {
+    void *box;
+    std::shared_ptr<std::atomic<bool>> finished;
+};
+#endif
 #endif
 
 void spawn_native(Thread &t)
 {
     StartBox *box = new StartBox{&t, t.generation};
     unsigned stack = t.stackSize > kMinStack ? (unsigned)t.stackSize : (unsigned)kMinStack;
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     pthread_attr_t attr;
     pthread_attr_init(&attr);
 #if defined(GT3PC_X64_GAME)
+    const size_t page = sysconf(_SC_PAGESIZE);
+    const size_t usable = (stack + page - 1) / page * page;
+#if defined(GT3PC_EE_ADDRESS_BASE)
+    // The stacks come from the region within the EE address words' reach.
+    for (auto it = gameStacks.begin(); it != gameStacks.end();) {
+        if (it->finished->load() && pthread_join(it->thread, nullptr) == 0) {
+            ee_address::unmap_guarded(it->mapping, it->length);
+            it = gameStacks.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    const size_t length = usable;
+    void *mapping = ee_address::map_guarded(usable);
+    int error = mapping ? pthread_attr_setstack(&attr, mapping, usable) : ENOMEM;
+    auto *start = new NativeStart{box, std::make_shared<std::atomic<bool>>(false)};
+    auto finished = start->finished;
+#else
     for (auto it = gameStacks.begin(); it != gameStacks.end();) {
         if (pthread_tryjoin_np(it->thread, nullptr) == 0) {
             munmap(it->mapping, it->length);
@@ -409,8 +438,6 @@ void spawn_native(Thread &t)
             ++it;
         }
     }
-    const size_t page = sysconf(_SC_PAGESIZE);
-    const size_t usable = (stack + page - 1) / page * page;
     const size_t length = page + usable;
     void *mapping = mmap(nullptr, length, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
     int error = mapping == MAP_FAILED ? errno : 0;
@@ -419,11 +446,32 @@ void spawn_native(Thread &t)
         error = mprotect(base, usable, PROT_READ | PROT_WRITE) == 0
                     ? pthread_attr_setstack(&attr, base, usable) : errno;
     }
+#endif
 #else
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     int error = pthread_attr_setstacksize(&attr, stack);
 #endif
     pthread_t thread;
+#if defined(GT3PC_X64_GAME) && defined(GT3PC_EE_ADDRESS_BASE)
+    if (!error)
+        error = pthread_create(&thread, &attr, [](void *arg) -> void * {
+            std::unique_ptr<NativeStart> start(static_cast<NativeStart *>(arg));
+            tl_canExit = true;
+            if (setjmp(tl_threadExit) == 0)
+                native_entry(start->box);
+            // The spawner joins and releases the stack once this thread is leaving.
+            start->finished->store(true);
+            return nullptr;
+        }, start);
+    pthread_attr_destroy(&attr);
+    if (!error) {
+        gameStacks.push_back({thread, mapping, length, finished});
+    } else {
+        delete start;
+        if (mapping)
+            ee_address::unmap_guarded(mapping, length);
+    }
+#else
     if (!error)
         error = pthread_create(&thread, &attr, [](void *arg) -> void * {
             tl_canExit = true;
@@ -437,6 +485,7 @@ void spawn_native(Thread &t)
         gameStacks.push_back({thread, mapping, length});
     else if (mapping != MAP_FAILED)
         munmap(mapping, length);
+#endif
 #endif
     if (error) {
         delete box;
@@ -575,7 +624,7 @@ double next_vblank(double last)
  * delay), so vblanks are within a fraction of a millisecond. */
 unsigned __stdcall timer_thread(void *)
 {
-#if !defined(__linux__)
+#if !defined(GT3PC_UNIX)
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                           TIMER_ALL_ACCESS);
@@ -593,7 +642,7 @@ unsigned __stdcall timer_thread(void *)
         double a = next_alarm_time();
         if (a < next) next = a;
         if (next > now) {
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
             std::unique_lock<std::mutex> lock(g_timerMutex);
             g_timerWake.wait_for(lock, std::chrono::duration<double>(next - now), [] { return g_timerPending; });
             g_timerPending = false;
@@ -632,7 +681,7 @@ unsigned __stdcall timer_thread(void *)
 
 double now_seconds()
 {
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - g_clockStart).count();
 #else
     LARGE_INTEGER t;
@@ -695,7 +744,7 @@ uint64_t vblanks_at(double t, double *time)
 
 void init()
 {
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     g_clockStart = std::chrono::steady_clock::now();
 #else
     QueryPerformanceFrequency(&g_qpcFreq);
@@ -710,7 +759,7 @@ void init()
         if (e != nullptr)
             g_phase = std::max(0.0, atof(e) * 0.001);
     }
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     std::thread([] { timer_thread(nullptr); }).detach();
 #else
     g_timerWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -1057,8 +1106,8 @@ void wait_until(double t)
     while ((now = now_seconds()) < t - 0.0008)
         delay_thread((int)((t - 0.0008 - now) * 1e6) + 1);
     while (now_seconds() < t)
-#if defined(__linux__)
-        _mm_pause();
+#if defined(GT3PC_UNIX)
+        fpu::pause();
 #else
         YieldProcessor();
 #endif
@@ -1289,7 +1338,7 @@ void log_threads(const char *why)
         int semaCount, semaWaiters;
         double delayLeft;
         void (*entry)(void *);
-#if !defined(__linux__)
+#if !defined(GT3PC_UNIX)
         HANDLE native;
 #endif
     };
@@ -1320,7 +1369,7 @@ void log_threads(const char *why)
             }
             s.delayLeft = (t.delayUntil - now) * 1000.0;
             s.entry = t.entry;
-#if !defined(__linux__)
+#if !defined(GT3PC_UNIX)
             s.native = nullptr;
             if (t.native)
                 DuplicateHandle(GetCurrentProcess(), t.native, GetCurrentProcess(), &s.native, 0, FALSE,
@@ -1369,7 +1418,7 @@ void log_threads(const char *why)
         crash::describe_address((const void *)s.entry, entry, sizeof(entry));
         pclog::write("sched: thread %d, priority %d (%d at start)%s: %s; %s", s.id, s.prio, s.initPrio,
                      s.diCount > 0 ? ", interrupts off" : "", state, entry);
-#if !defined(__linux__)
+#if !defined(GT3PC_UNIX)
         if (s.native) {
             if (GetThreadId(s.native) != GetCurrentThreadId())
                 crash::log_stack(s.native, "sched:     ");

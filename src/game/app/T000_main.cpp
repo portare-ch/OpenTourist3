@@ -100,7 +100,7 @@ static inline void play_opening(MovieParam *movie)
 static void run_attract(void);              /* the enhanced engine (below run_attract_demo) */
 #endif
 
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 static int run_replay_demo(const char *file);
 #endif
 
@@ -121,7 +121,7 @@ int gt3_main(int argc, char **argv)
     /* implicit: play_movie (play_opening, inline) */
 
     game_boot(argc, argv);
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     if (argc == 3 && strcmp(argv[1], "--test-replay") == 0)
         return run_replay_demo(argv[2]) ? 0 : 1;
 #endif
@@ -481,7 +481,7 @@ int run_attract_demo(void)
 enum { ATTRACT_REPLAY_KIND = 1000 };
 #endif
 
-#if ENH_MENU_ATTRACT_REPLAYS || defined(__linux__)
+#if ENH_MENU_ATTRACT_REPLAYS || defined(GT3PC_UNIX)
 
 /* Lupo 2 L2 0x00101240: a replay file of the disc as the attract demo.  The
  * file is read whole (file_read_blocking, inflated when packed) and restored

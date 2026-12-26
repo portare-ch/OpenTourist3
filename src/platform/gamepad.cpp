@@ -664,7 +664,7 @@ void thread_main(std::promise<bool> *started)
 {
     /* no SDL window: the controllers count whatever window has the focus */
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-#if !defined(__linux__)
+#if !defined(GT3PC_UNIX)
     if (!SDL_Init(SDL_INIT_GAMEPAD)) {
         pclog::write("pad: SDL3 did not start (%s): keyboard only", SDL_GetError());
         started->set_value(false);
@@ -672,7 +672,7 @@ void thread_main(std::promise<bool> *started)
     }
 #endif
     /* PC (2026-11-20): the wheels' force feedback (wheel_ffb.h) */
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     g_haptic = SDL_WasInit(SDL_INIT_HAPTIC) != 0;
 #else
     g_haptic = SDL_InitSubSystem(SDL_INIT_HAPTIC);
@@ -683,7 +683,7 @@ void thread_main(std::promise<bool> *started)
 
     while (!g_quit) {
         SDL_Event e;
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
         while (SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_DOWN - 1) > 0) {
 #else
         while (SDL_PollEvent(&e)) {
@@ -762,7 +762,7 @@ void thread_main(std::promise<bool> *started)
             SDL_CloseJoystick(g_devSlots[d].joy);
             g_devSlots[d] = DeviceSlot();
         }
-#if !defined(__linux__)
+#if !defined(GT3PC_UNIX)
     SDL_Quit();
 #endif
 }
@@ -771,7 +771,7 @@ void thread_main(std::promise<bool> *started)
 
 bool init()
 {
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
         pclog::write("SDL controllers: %s", SDL_GetError());
         return false;
@@ -819,7 +819,7 @@ void shutdown()
     g_thread.join();
 }
 
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 void sample_for_tick()
 {
     sample_inputs(true);

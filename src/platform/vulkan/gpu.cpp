@@ -37,6 +37,9 @@ std::filesystem::path shader_folder()
     auto root=std::filesystem::path(linux_host::exe_folder())/"..";
     auto build=root/"vulkan-shaders";
     if(std::filesystem::exists(build/"vs_gs.spv"))return build;
+    // (a macOS application bundle: Contents/Resources beside Contents/MacOS)
+    auto bundle=root/"Resources"/"vulkan-shaders";
+    if(std::filesystem::exists(bundle/"vs_gs.spv"))return bundle;
     return root/"share"/"gt3pc"/"vulkan-shaders";
 }
 std::vector<uint32_t> code(const std::filesystem::path &folder,const char *name)
@@ -80,15 +83,16 @@ bool init(void *window)
         const auto millihz = SDL_GetNumberProperty(props, "opentourist3.kms.refresh_millihz", 0);
         if (millihz > 0)
             refresh = millihz / 1000.0;
-        if (window::uses_wayland())
-            pclog::write("Vulkan: Wayland display %.3f Hz", window::desktop_refresh_hz());
+        if (window::uses_desktop())
+            pclog::write("Vulkan: %s display %.3f Hz", window::desktop_name(), window::desktop_refresh_hz());
         else
             pclog::write("Vulkan: KMS scanout %.3f Hz", refresh);
         gameRenderer=std::make_unique<gt3vk::GsRenderer>(*context);
         auto folder=shader_folder();auto read=[&](const char *name){return code(folder,name);};
         gameRenderer->init(read("vs_gs.spv"),read("ps_main.spv"));
         gameRenderer->init_vu1(read("vs_vu1.spv"),read("gs_vu1.spv"),read("vs_vu1_direct.spv"),read("ps_main_flat.spv"),
-            read("ps_model.spv"));
+            read("ps_model.spv"),read("vs_vu1_clip.spv"));
+        if(gameRenderer->vertex_clipper())pclog::write("Vulkan: the model clipper runs in the vertex stage");
         gameRenderer->init_effects(read("vs_full.spv"),{{gt3vk::Effect::Present,read("ps_present.spv")},
             {gt3vk::Effect::Color,read("ps_pfx_color.spv")},{gt3vk::Effect::Plane,read("ps_plane.spv")},
             {gt3vk::Effect::Flare,read("ps_flare.spv")},{gt3vk::Effect::Fxaa,read("ps_fxaa.spv")}});
@@ -144,7 +148,7 @@ void backbuffer_size(int *width,int *height)
     std::lock_guard<std::recursive_mutex> lock(renderMutex);auto size=context?context->extent():VkExtent2D{};
     *width=size.width;*height=size.height;
 }
-void leave_fullscreen(){if(window::uses_wayland())window::request_mode(settings::DisplayMode::windowed);}
+void leave_fullscreen(){if(window::uses_desktop())window::request_mode(settings::DisplayMode::windowed);}
 int screen_count(){return 1;}
 PcRenderTarget *screen_backbuffer(int index){return index==0?backbuffer():nullptr;}
 void screen_size(int,int *width,int *height){backbuffer_size(width,height);}
@@ -192,9 +196,9 @@ void set_present_interval(int value){std::lock_guard<std::recursive_mutex> lock(
 void present_info(int *value,bool *tearing,bool *exclusive)
 {
     std::lock_guard<std::recursive_mutex> lock(renderMutex);
-    *value=interval;*tearing=context && context->immediate_present();*exclusive=!window::uses_wayland();
+    *value=interval;*tearing=context && context->immediate_present();*exclusive=!window::uses_desktop();
 }
-double refresh_hz(){return window::uses_wayland()?window::desktop_refresh_hz():refresh;}
+double refresh_hz(){return window::uses_desktop()?window::desktop_refresh_hz():refresh;}
 }
 namespace pacing {
 bool high_refresh(){return gpu::refresh_hz()>61;}

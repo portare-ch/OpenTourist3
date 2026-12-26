@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#include <unistd.h>
 
 static_assert(sizeof(void * EE_PTR)==4 && sizeof(u64)==8 && alignof(u64)==8,"EE data layout");
 static int failures;
@@ -74,10 +75,11 @@ int main(int argc,char **argv)
     GetPrivateProfileStringA("Display","Width","missing",value,sizeof(value),ini.c_str());
     check(strcmp(value,"missing")==0,"INI key deletion restores the default");
     auto original=fpu::mode();fpu::set_game_mode();auto game=fpu::mode();
-    check((game&0xc00)==0xc00 && ((game>>16)&0xe040)==0xe040,"game threads truncate and flush denormals");
-    {fpu::DefaultFpuMode normal;auto mode=fpu::mode();check((mode&0xc00)==0 && ((mode>>16)&0xe040)==0,"native calls restore normal floating-point controls");
-        {fpu::ScopedFpuMode callback(game);check((fpu::mode()&0xc00)==0xc00,"callback temporarily restores game rounding");}}
-    check((fpu::mode()&0xc00)==0xc00,"floating-point guards restore their caller");fpu::set_mode(original);
+    const unsigned bits=fpu::kGameModeBits;
+    check((game&bits)==bits,"game threads truncate and flush denormals");
+    {fpu::DefaultFpuMode normal;auto mode=fpu::mode();check((mode&bits)==0,"native calls restore normal floating-point controls");
+        {fpu::ScopedFpuMode callback(game);check((fpu::mode()&bits)==bits,"callback temporarily restores game rounding");}}
+    check((fpu::mode()&bits)==bits,"floating-point guards restore their caller");fpu::set_mode(original);
     auto event=CreateEventA(nullptr,false,false,nullptr);
     std::thread signal([&]{Sleep(15);SetEvent(event);});
     check(WaitForSingleObject(event,1000)==WAIT_OBJECT_0,"event wakes a waiting thread");signal.join();

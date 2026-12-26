@@ -14,10 +14,26 @@ include(ExternalProject)
 find_program(GT3_MAKE make REQUIRED)
 set(ff_install "${CMAKE_BINARY_DIR}/deps/ffmpeg-install")
 file(MAKE_DIRECTORY "${ff_install}/include")
+if(GT3PC_MACOS)
+    # The libraries travel beside the game: named by @rpath, built for its oldest macOS.
+    set(ff_target --arch=arm64 --target-os=darwin --install-name-dir=@rpath --disable-avdevice --disable-avfilter
+        "--extra-cflags=-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}"
+        "--extra-ldflags=-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    set(ff_suffix dylib)
+    # (the library versions of FFmpeg 7.1.1)
+    set(ff_major_avformat 61)
+    set(ff_major_avcodec 61)
+    set(ff_major_avutil 59)
+    set(ff_major_swscale 8)
+    set(ff_major_swresample 5)
+else()
+    set(ff_target --arch=x86_64 --target-os=linux --disable-x86asm)
+    set(ff_suffix so)
+endif()
 ExternalProject_Add(gt3_ffmpeg_build
     SOURCE_DIR "${ffmpeg-7.1.1_DIR}" BINARY_DIR "${CMAKE_BINARY_DIR}/deps/ffmpeg"
     CONFIGURE_COMMAND "${ffmpeg-7.1.1_DIR}/configure" --prefix=${ff_install}
-        --cc=${CMAKE_C_COMPILER} --arch=x86_64 --target-os=linux --disable-x86asm
+        --cc=${CMAKE_C_COMPILER} ${ff_target}
         --disable-everything --disable-autodetect --disable-doc --disable-programs --disable-network
         --enable-shared --disable-static --enable-pic --enable-zlib --enable-protocol=file
         --enable-avformat --enable-avcodec --enable-avutil --enable-swscale --enable-swresample
@@ -26,14 +42,21 @@ ExternalProject_Add(gt3_ffmpeg_build
         --enable-parser=h264,aac,mpegaudio,mpeg4video,png,mjpeg
     BUILD_COMMAND "${GT3_MAKE}" -j8
     INSTALL_COMMAND "${GT3_MAKE}" install-libs install-headers
-    BUILD_BYPRODUCTS "${ff_install}/lib/libavformat.so" "${ff_install}/lib/libavcodec.so"
-        "${ff_install}/lib/libavutil.so" "${ff_install}/lib/libswscale.so" "${ff_install}/lib/libswresample.so"
+    BUILD_BYPRODUCTS "${ff_install}/lib/libavformat.${ff_suffix}" "${ff_install}/lib/libavcodec.${ff_suffix}"
+        "${ff_install}/lib/libavutil.${ff_suffix}" "${ff_install}/lib/libswscale.${ff_suffix}"
+        "${ff_install}/lib/libswresample.${ff_suffix}"
     LOG_CONFIGURE ON LOG_BUILD ON LOG_INSTALL ON)
 add_library(gt3_ffmpeg INTERFACE)
 target_include_directories(gt3_ffmpeg INTERFACE "${ff_install}/include")
 foreach(component avformat avcodec avutil swscale swresample)
     add_library(gt3_${component} SHARED IMPORTED GLOBAL)
-    set_target_properties(gt3_${component} PROPERTIES IMPORTED_LOCATION "${ff_install}/lib/lib${component}.so")
+    set_target_properties(gt3_${component} PROPERTIES IMPORTED_LOCATION "${ff_install}/lib/lib${component}.${ff_suffix}")
+    if(GT3PC_MACOS)
+        # CMake adds a library's folder to the run path from its install name,
+        # which it can read only once FFmpeg is built: name it for the first build.
+        set_target_properties(gt3_${component} PROPERTIES
+            IMPORTED_SONAME "@rpath/lib${component}.${ff_major_${component}}.dylib")
+    endif()
     add_dependencies(gt3_${component} gt3_ffmpeg_build)
     target_link_libraries(gt3_ffmpeg INTERFACE gt3_${component})
 endforeach()

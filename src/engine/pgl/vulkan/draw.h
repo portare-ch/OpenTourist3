@@ -39,9 +39,13 @@ public:
     explicit DrawRenderer(Context &context):context_(context){}
     ~DrawRenderer();
     void init(const std::vector<uint32_t> &vertex,const std::vector<uint32_t> &fragment);
+    // clip: the vertex stage that also runs the clipper (vs_vu1_clip), for a
+    // device without geometry shaders and for Metal, where a driver emulates them.
     void init_vu1(const std::vector<uint32_t> &vertex,const std::vector<uint32_t> &geometry,
                   const std::vector<uint32_t> &direct,const std::vector<uint32_t> &flat,
-                  const std::vector<uint32_t> &smooth={});
+                  const std::vector<uint32_t> &smooth={},const std::vector<uint32_t> &clip={});
+    // The clipper runs in the vertex stage, on vertices it reads from the upload buffers.
+    bool vertex_clipper()const{return vertexClipper_;}
     // smooth: the pixel shader of smooth-shaded models. With it a batch inside
     // the clip planes can skip the geometry stage and still give the same pixels.
     bool direct_ready()const{return smooth_!=VK_NULL_HANDLE;}
@@ -79,7 +83,10 @@ private:
     VkPipeline pipeline(const PipelineState &state);
     VkSampler sampler(SamplerState state);
     VkDescriptorPool descriptor_pool();
-    VkDescriptorSet descriptor_set();
+    VkDescriptorSet descriptor_set(VkDescriptorSetLayout layout=VK_NULL_HANDLE);
+    // The buffers a vertex-stage clipper draw reads its vertices and indices from.
+    VkDescriptorSet clip_descriptors(VkBuffer vertices,VkBuffer indices);
+    std::map<std::pair<VkBuffer,VkBuffer>,VkDescriptorSet> clipDescriptors_;
     // The last two: the snapshot and the target as input attachments, when a shader reads them.
     using DescriptorKey=std::tuple<VkBuffer,VkDeviceSize,VkBuffer,VkDeviceSize,VkImageView,VkImageView,VkImageView,VkSampler,VkImageView,VkImageView>;
     VkDescriptorSet draw_descriptors(const DescriptorKey &key);
@@ -89,11 +96,15 @@ private:
                 size_t vertexCount,const void *constants,size_t constantBytes,const void *pixelConstants,size_t pixelBytes,
                 const Image &texture,const Image *destination,SamplerState sampler,
                 const pglr::Vu1Inst *instance=nullptr,const uint32_t *indices=nullptr,size_t indexCount=0,
-                const Image *vertexTexture=nullptr);
+                const Image *vertexTexture=nullptr,VkDescriptorSet clipSet=VK_NULL_HANDLE);
     Context &context_;
     uint64_t uploadedBytes_=0,drawCalls_=0;
     VkDescriptorSetLayout descriptors_=VK_NULL_HANDLE;
     VkPipelineLayout layout_=VK_NULL_HANDLE;
+    VkDescriptorSetLayout clipDescriptors=VK_NULL_HANDLE;
+    VkPipelineLayout clipLayout_=VK_NULL_HANDLE;
+    VkShaderModule clip_=VK_NULL_HANDLE;
+    bool vertexClipper_=false;
     VkShaderModule vertex_=VK_NULL_HANDLE,fragment_=VK_NULL_HANDLE;
     VkShaderModule vu1_=VK_NULL_HANDLE,geometry_=VK_NULL_HANDLE,direct_=VK_NULL_HANDLE,flat_=VK_NULL_HANDLE;
     VkShaderModule smooth_=VK_NULL_HANDLE,feedbackSmooth_=VK_NULL_HANDLE;

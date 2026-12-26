@@ -25,8 +25,14 @@ std::string folder(const fs::path &p){return fs::absolute(p).lexically_normal().
 bool init(int argc,char **argv)
 {
     marker.clear();initError.clear();
+#if defined(__APPLE__)
+    // ~/Library/Application Support/gt3pc holds both, unless the XDG variables name other folders.
+    fs::path user=xdg("XDG_DATA_HOME","Library/Application Support")/"gt3pc";
+    fs::path config=xdg("XDG_CONFIG_HOME","Library/Application Support")/"gt3pc";
+#else
     fs::path user=xdg("XDG_DATA_HOME",".local/share")/"gt3pc";
     fs::path config=xdg("XDG_CONFIG_HOME",".config")/"gt3pc";
+#endif
     for(int i=1;i+1<argc;i++)if(strcmp(argv[i],"--shared")==0)config=argv[++i];
     std::error_code ec;fs::create_directories(user,ec);
     if(ec){initError="Cannot create the game directory: "+ec.message();return false;}

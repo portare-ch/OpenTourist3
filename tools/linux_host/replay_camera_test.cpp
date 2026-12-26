@@ -63,7 +63,9 @@ int main()
     if (!draw("custom switch on same tick", &view, shot, 8, 8, false)) return 1;
     if (sizeof(uintptr_t) > 4) {
         // Opaque camera identities with equal low words, never dereferenced.
-        shot.camera = reinterpret_cast<const void *>(reinterpret_cast<uintptr_t>(shot.camera) ^ (1ULL << 32));
+        // Bit 33: arm64 macOS keeps game memory at 4 GiB, where bit 32 alone
+        // would name the same address word again (platform/ee_address.h).
+        shot.camera = reinterpret_cast<const void *>(reinterpret_cast<uintptr_t>(shot.camera) ^ (1ULL << 33));
         pc_frame_tick_begin();
         if (!draw("64-bit camera identity", &view, shot, 10, 10, false)) return 1;
     }

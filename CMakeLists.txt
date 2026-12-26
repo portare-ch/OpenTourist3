@@ -1,21 +1,33 @@
 cmake_minimum_required(VERSION 3.25)
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET 14.0 CACHE STRING "Oldest macOS the game runs on")
+endif()
 project(gt3pc LANGUAGES C CXX)
 
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    message(FATAL_ERROR "The standalone game currently targets Linux with Vulkan. The Windows game build has been retired.")
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set(GT3PC_MACOS ON)
+elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "The standalone game targets Linux and macOS with Vulkan. The Windows game build has been retired.")
 endif()
 
-option(GT3PC_X64_COMPONENTS "Build the native Linux x64 components" OFF)
-if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+option(GT3PC_X64_COMPONENTS "Build the native 64-bit components" OFF)
+if(GT3PC_MACOS)
+    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+        message(FATAL_ERROR "Open Tourist 3 requires an Apple silicon (arm64) macOS target.")
+    endif()
+elseif(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     message(FATAL_ERROR "Open Tourist 3 requires an x86-64 Linux target.")
 endif()
 if(NOT GT3PC_X64_COMPONENTS)
+    # Apple's Clang loads no pass plugins. The game needs two of them.
     if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-        message(FATAL_ERROR "Use the linux preset with Clang for the game's 32-bit EE address fields.")
+        message(FATAL_ERROR "Use the game preset with LLVM's Clang for the game's 32-bit EE address fields.")
     endif()
     add_compile_definitions(GT3PC_X64_GAME=1)
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fms-extensions>)
 endif()
+# The native host of the game: SDL and POSIX on Linux and macOS.
+add_compile_definitions(GT3PC_UNIX=1)
 
 # build/compile_commands.json: each file's compile command, for the editors'
 # code navigation (VS Code's C/C++ extension, clangd).
@@ -25,7 +37,10 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 # Preserve EE arithmetic and aliasing in the decompiled code.
-add_compile_options(-msse2 -mfpmath=sse -ffp-contract=off -fno-strict-aliasing -fwrapv)
+add_compile_options(-ffp-contract=off -fno-strict-aliasing -fwrapv)
+if(NOT GT3PC_MACOS)
+    add_compile_options(-msse2 -mfpmath=sse)
+endif()
 
 set(GT3PC_ROOT ${CMAKE_CURRENT_SOURCE_DIR})
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)

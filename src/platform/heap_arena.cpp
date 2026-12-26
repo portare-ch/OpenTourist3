@@ -1,8 +1,9 @@
 /* heap_arena.cpp - the memory of the game heap (heap_arena.h). */
 #include "platform/heap_arena.h"
+#include "platform/ee_address.h"
 #include "platform/log.h"
 
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 #include <sys/mman.h>
 #else
 #include <windows.h>
@@ -25,7 +26,11 @@ uint32_t g_size;
 
 void *reserve(uint32_t bytes, bool low)
 {
-#if defined(__linux__)
+#if defined(GT3PC_EE_ADDRESS_BASE)
+    // The region within the EE address words' reach, which also holds the game stacks.
+    (void)low;
+    return bytes <= (768u << 20) ? ee_address::map(bytes) : nullptr;
+#elif defined(GT3PC_UNIX)
     int flags = MAP_PRIVATE | MAP_ANONYMOUS;
 #if defined(GT3PC_X64_GAME)
     // Both attempts must be representable in an EE address word.
@@ -39,8 +44,9 @@ void *reserve(uint32_t bytes, bool low)
 #else
     void *p = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 #endif
+#if !defined(GT3PC_EE_ADDRESS_BASE)
     if (p != nullptr && low && (uintptr_t)p + bytes > 0x80000000u) {
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
         munmap(p, bytes);
 #else
         VirtualFree(p, 0, MEM_RELEASE);
@@ -48,6 +54,7 @@ void *reserve(uint32_t bytes, bool low)
         return nullptr;
     }
     return p;
+#endif
 }
 
 } // namespace

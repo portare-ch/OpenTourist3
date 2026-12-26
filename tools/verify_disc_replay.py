@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Check the native disc replay viewer's trajectory and natural return against PCSX2 Software."""
 import argparse
+import hashlib
+import os
 from pathlib import Path
 import re
 import shutil
+import struct
+import subprocess
 import tempfile
-
-from verify_x64_replay import CLOSE, GDB_SETUP, run_game
 
 
 # Disc filename, first and last consecutive PCSX2 samples to hash, final input on return.
@@ -22,6 +24,8 @@ CASES = {
 
 
 def commands(first, last, menu_event=None):
+    # GDB drives this comparison. The trace mode below needs neither it nor Pillow.
+    from verify_x64_replay import CLOSE, GDB_SETUP
     setup = GDB_SETUP
     if menu_event:
         setup += f"""
@@ -63,14 +67,53 @@ python print('DISC-REPLAY', previous, digest.hexdigest())
 """ + ('python probe.enabled=False\n' + CLOSE if menu_event else '')
 
 
+def traced(binary, disc, work, ini, name, first, last, seconds):
+    """Play the replay without a debugger: the game writes the first car's states itself.
+
+    macOS lets a debugger control a process only with Developer Mode on. The
+    game's GT3PC_REPLAY_TRACE file holds the values the GDB probe reads at
+    pc_replay_sync_frame: the input's number, position and yaw of every frame.
+    """
+    shared = work / 'shared'
+    shared.mkdir(parents=True)
+    (shared / 'gt3pc.ini').write_text(ini)
+    trace = work / 'trace.bin'
+    env = dict(os.environ, XDG_DATA_HOME=str(work / 'data'), XDG_CONFIG_HOME=str(work / 'config'),
+               XDG_CACHE_HOME=str(work / 'cache'), GT3PC_REPLAY_TRACE=str(trace))
+    # R2 steps the replay's speed up to its limit of 8X. Presses before the replay starts do nothing.
+    keys = ','.join(f'{t}:R' for t in range(6, 30, 2))
+    process = subprocess.run([binary, '--data', disc, '--shared', shared, '--new-game', '--run-for', str(seconds),
+                              '--test-replay', 'demo/' + name, '--test-keys', keys],
+                             cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, errors='replace', timeout=seconds + 30)
+    log = process.stdout
+    if process.returncode:
+        raise RuntimeError(f'{binary}: the game failed\n{log[-2400:]}')
+    records = trace.read_bytes() if trace.exists() else b''
+    digest = hashlib.sha256()
+    previous = 0
+    for at in range(0, len(records) - 19, 20):
+        frame, = struct.unpack_from('<i', records, at)
+        if frame != previous + 1:
+            raise RuntimeError(f'Input skipped or repeated at {frame}')
+        previous = frame
+        if first <= frame <= last:
+            digest.update(records[at + 4:at + 20])
+    return log + f'\nDISC-REPLAY {previous} {digest.hexdigest()}\n'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('disc', type=Path)
     parser.add_argument('--binary', required=True, type=Path)
     parser.add_argument('--case', required=True, choices=CASES)
+    parser.add_argument('--trace', action='store_true',
+                        help="read the game's own replay trace instead of probing it with GDB")
     args = parser.parse_args()
     name, first, last, end, digest = CASES[args.case]
     menu = args.case.startswith('menu_')
+    if menu and args.trace:
+        parser.error('the menu cases need GDB to choose their event')
     with tempfile.TemporaryDirectory(prefix='gt3-disc-replay-') as temp:
         work = Path(temp)
         disc = args.disc.resolve()
@@ -92,10 +135,14 @@ def main():
                         (disc / entry.name).symlink_to(entry)
             (disc / 'demo').mkdir()
             shutil.copyfile(Path(__file__).resolve().parents[1] / 'demo' / name, disc / 'demo' / name)
-        keys = ['--test-keys', '5:Right,6:Right,7:Z'] if menu else ['--test-replay', 'demo/' + name]
-        log = run_game(args.binary.resolve(), disc, work,
-                       '[Display]\nWidth=640\nHeight=480\nRefresh=60\n[Graphics]\nVSync=0\n',
-                       commands(first, last, name if menu else None), keys, 80, validation=False)
+        ini = '[Display]\nWidth=640\nHeight=480\nRefresh=60\n[Graphics]\nVSync=0\n'
+        if args.trace:
+            log = traced(args.binary.resolve(), disc, work, ini, name, first, last, 80)
+        else:
+            from verify_x64_replay import run_game
+            keys = ['--test-keys', '5:Right,6:Right,7:Z'] if menu else ['--test-replay', 'demo/' + name]
+            log = run_game(args.binary.resolve(), disc, work, ini,
+                           commands(first, last, name if menu else None), keys, 80, validation=False)
     if not re.search(rf'^DISC-REPLAY {end} {digest}$', log, re.M) or (not menu and 'game: main returned 0' not in log):
         raise RuntimeError(f'{name} diverged or failed to return at input {end}\n{log[-1700:]}')
     print(f'{name} matched inputs {first} through {last} and returned at input {end}')

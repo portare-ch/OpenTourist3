@@ -6,7 +6,7 @@
 #include "platform/log.h"
 
 #include <windows.h>
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 #include "platform/linux/host.h"
 #include <filesystem>
 #include <cstdlib>
@@ -57,7 +57,7 @@ struct Wide {
 };
 std::mutex g_wideLock;
 std::unordered_map<uint32_t, Wide> g_wide;
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 const Wide &wide_glyph(uint32_t c)
 {
     std::lock_guard<std::mutex> lock(g_wideLock);
@@ -66,6 +66,14 @@ const Wide &wide_glyph(uint32_t c)
     if(!tried){
         tried=true;std::string path;
         if(auto chosen=getenv("GT3PC_UI_FONT"))path=chosen;
+#if defined(__APPLE__)
+        else {
+            // The system's own fonts with Japanese and Cyrillic glyphs, the widest first.
+            for(auto candidate:{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf","/Library/Fonts/Arial Unicode.ttf",
+                    "/System/Library/Fonts/Hiragino Sans GB.ttc","/System/Library/Fonts/PingFang.ttc"})
+                if(path.empty() && std::filesystem::exists(candidate))path=candidate;
+        }
+#else
         else {
             std::error_code ec;
             std::filesystem::recursive_directory_iterator files("/usr/share/fonts",std::filesystem::directory_options::skip_permission_denied,ec),end;
@@ -78,6 +86,7 @@ const Wide &wide_glyph(uint32_t c)
                 }
             }
         }
+#endif
         if(!path.empty() && FT_Init_FreeType(&library)==0 && FT_New_Face(library,path.c_str(),0,&face)==0)
             FT_Set_Pixel_Sizes(face,0,12);
         else pclog::write("overlay: no CJK font found; GT3PC_UI_FONT can name a TrueType/OpenType font");

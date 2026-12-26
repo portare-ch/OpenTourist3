@@ -267,7 +267,7 @@ bool holding()
 
 void take_taps()
 {
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     gamepad::sample_for_tick();
 #endif
     /* the keys each taken once (a key mapped twice taps both) */

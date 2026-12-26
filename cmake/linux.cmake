@@ -1,14 +1,34 @@
-# Native Linux game targets.
+# Native game targets: Linux and macOS.
 find_package(Threads REQUIRED)
 add_subdirectory(${GT3PC_ROOT}/tools/schedtest ${CMAKE_BINARY_DIR}/tools/schedtest)
 include(${GT3PC_ROOT}/cmake/linux-dependencies.cmake)
 include(${GT3PC_ROOT}/cmake/vulkan.cmake)
+# Apple's linker searches static libraries until nothing is left to resolve.
+if(GT3PC_MACOS)
+    set(GT3_GAME_LIBRARIES gt3_platform_vk gt3_media_vk gt3_render_vk)
+    # An arm64 macOS image is always position independent (src/platform/ee_address.h).
+    # Its first 64 KiB hold no code or data: every EE address word of the image
+    # is at least ee_address::kLowestWord, even when the kernel does not slide it.
+    set(GT3_GAME_LINK_OPTIONS -rdynamic -Wl,-headerpad,0x10000)
+    set(GT3_TEST_LINK_OPTIONS -Wl,-headerpad,0x10000)
+else()
+    set(GT3_GAME_LIBRARIES -Wl,--start-group gt3_platform_vk gt3_media_vk gt3_render_vk -Wl,--end-group)
+    # The EE address space also names built-in packets and static game data.
+    set(GT3_GAME_LINK_OPTIONS -rdynamic -no-pie)
+    set(GT3_TEST_LINK_OPTIONS -no-pie)
+endif()
 add_library(gt3_linux_host STATIC platform/linux/host.cpp platform/linux/keys.cpp)
 target_include_directories(gt3_linux_host PUBLIC
     ${GT3PC_ROOT}/src/platform/linux/compat ${GT3PC_ROOT}/src)
 target_compile_options(gt3_linux_host PUBLIC -include ${GT3PC_ROOT}/src/platform/linux/crt.h)
 target_compile_definitions(gt3_linux_host PUBLIC _FILE_OFFSET_BITS=64 _TIME_BITS=64)
 target_link_libraries(gt3_linux_host PUBLIC SDL3::SDL3 Threads::Threads)
+if(GT3PC_MACOS)
+    # The arena and the game stacks within the EE address words' reach.
+    target_sources(gt3_linux_host PRIVATE platform/macos/ee_address.cpp platform/macos/host_macos.cpp)
+    target_link_libraries(gt3_linux_host PUBLIC iconv)
+    target_sources(schedtest PRIVATE ${GT3PC_ROOT}/src/platform/macos/ee_address.cpp)
+endif()
 
 include(${GT3PC_ROOT}/cmake/sqlite.cmake)
 include(${GT3PC_ROOT}/cmake/chd.cmake)
@@ -40,9 +60,8 @@ add_library(gt3_render_vk STATIC engine/pgl/vulkan/bridge.cpp engine/pgl/vulkan/
 target_link_libraries(gt3_render_vk PUBLIC gt3_platform_vk)
 add_executable(gt3pc_vk main/linux_main.cpp main/static_inits.cpp
     $<TARGET_OBJECTS:gt3_game> $<TARGET_OBJECTS:gt3_engine>)
-target_link_libraries(gt3pc_vk PRIVATE -Wl,--start-group gt3_platform_vk gt3_media_vk gt3_render_vk -Wl,--end-group)
-# The EE address space also names built-in packets and static game data.
-target_link_options(gt3pc_vk PRIVATE -rdynamic -no-pie)
+target_link_libraries(gt3pc_vk PRIVATE ${GT3_GAME_LIBRARIES})
+target_link_options(gt3pc_vk PRIVATE ${GT3_GAME_LINK_OPTIONS})
 add_dependencies(gt3pc_vk gt3_vulkan_shaders)
 add_custom_command(TARGET gt3pc_vk POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${GT3PC_ROOT}/lang" "$<TARGET_FILE_DIR:gt3pc_vk>/lang")
@@ -55,7 +74,7 @@ add_custom_target(gt3pc ALL DEPENDS "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/gt3pc")
 
 add_executable(gt3launcher launcher/linux_main.cpp launcher/install.cpp launcher/disc_files.cpp
     launcher/gameconf.cpp launcher/databases.cpp launcher/music.cpp launcher/stills.cpp launcher/image_packs.cpp)
-target_link_libraries(gt3launcher PRIVATE -Wl,--start-group gt3_platform_vk gt3_media_vk gt3_render_vk -Wl,--end-group)
+target_link_libraries(gt3launcher PRIVATE ${GT3_GAME_LIBRARIES})
 add_dependencies(gt3launcher gt3pc)
 add_custom_command(TARGET gt3launcher POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${GT3PC_ROOT}/demo" "$<TARGET_FILE_DIR:gt3launcher>/demo"
@@ -75,8 +94,8 @@ if(BUILD_TESTING)
     function(link_game_driver target)
         target_sources(${target} PRIVATE main/static_inits.cpp
             $<TARGET_OBJECTS:gt3_game> $<TARGET_OBJECTS:gt3_engine>)
-        target_link_libraries(${target} PRIVATE -Wl,--start-group gt3_platform_vk gt3_media_vk gt3_render_vk -Wl,--end-group)
-        target_link_options(${target} PRIVATE -no-pie)
+        target_link_libraries(${target} PRIVATE ${GT3_GAME_LIBRARIES})
+        target_link_options(${target} PRIVATE ${GT3_TEST_LINK_OPTIONS})
     endfunction()
     add_executable(sndgame ${sound_tools}/sndgame.cpp ${sound_tools}/banks.cpp $<TARGET_OBJECTS:sndgame_driver>)
     link_game_driver(sndgame)
@@ -102,39 +121,57 @@ if(BUILD_TESTING)
     add_executable(meter_packet_test ${layout_tools}/meter_packet.cpp)
     link_game_driver(meter_packet_test)
     add_test(NAME meter_packets COMMAND meter_packet_test)
-    add_executable(disc_layout_test ${layout_tools}/disc_layout_test.cpp ${layout_tools}/disc_layout_driver.cpp)
-    set_source_files_properties(${layout_tools}/disc_layout_driver.cpp PROPERTIES
-        COMPILE_OPTIONS "${GT3_DECOMP_OPTIONS}" COMPILE_DEFINITIONS GT3_PC=1)
-    link_game_driver(disc_layout_test)
-    target_link_options(disc_layout_test PRIVATE -no-pie "-Wl,-T,${layout_tools}/disc_layout.ld")
-    set_property(TARGET disc_layout_test APPEND PROPERTY LINK_DEPENDS ${layout_tools}/disc_layout.ld)
-    add_test(NAME disc_layout COMMAND disc_layout_test)
+    # The comparison image places its load ranges with a GNU linker script.
+    if(NOT GT3PC_MACOS)
+        add_executable(disc_layout_test ${layout_tools}/disc_layout_test.cpp ${layout_tools}/disc_layout_driver.cpp)
+        set_source_files_properties(${layout_tools}/disc_layout_driver.cpp PROPERTIES
+            COMPILE_OPTIONS "${GT3_DECOMP_OPTIONS}" COMPILE_DEFINITIONS GT3_PC=1)
+        link_game_driver(disc_layout_test)
+        target_link_options(disc_layout_test PRIVATE -no-pie "-Wl,-T,${layout_tools}/disc_layout.ld")
+        set_property(TARGET disc_layout_test APPEND PROPERTY LINK_DEPENDS ${layout_tools}/disc_layout.ld)
+        add_test(NAME disc_layout COMMAND disc_layout_test)
+    endif()
     add_executable(linux_host_test ${GT3PC_ROOT}/tools/linux_host/main.cpp launcher/databases.cpp)
-    target_link_libraries(linux_host_test PRIVATE -Wl,--start-group gt3_platform_vk gt3_media_vk gt3_render_vk -Wl,--end-group)
+    target_link_libraries(linux_host_test PRIVATE ${GT3_GAME_LIBRARIES})
     add_test(NAME linux_video_backends COMMAND gt3pc_vk --video-info)
-    if(GT3PC_WAYLAND)
+    if(GT3PC_MACOS)
+        set_tests_properties(linux_video_backends PROPERTIES PASS_REGULAR_EXPRESSION "  cocoa\n")
+    elseif(GT3PC_WAYLAND)
         set_tests_properties(linux_video_backends PROPERTIES PASS_REGULAR_EXPRESSION "  wayland\n")
     endif()
     add_test(NAME linux_host COMMAND linux_host_test)
     add_test(NAME scheduler COMMAND schedtest)
     set_tests_properties(linux_host scheduler linux_video_backends controller_tick PROPERTIES TIMEOUT 30)
 
+    # The retail comparisons draw on a free console on Linux and in a window on
+    # macOS. There the game traces its replay itself: GDB does not run on arm64
+    # macOS and a debugger needs Developer Mode.
+    if(GT3PC_MACOS)
+        set(GT3PC_RETAIL_TEST_ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
+        set(GT3PC_REPLAY_PROBE --trace)
+    else()
+        set(GT3PC_RETAIL_TEST_ENVIRONMENT "SDL_VIDEO_DRIVER=kmsdrm;SDL_AUDIO_DRIVER=dummy")
+        set(GT3PC_REPLAY_PROBE "")
+    endif()
     set(GT3PC_TEST_PAL_DISC "" CACHE PATH "PAL SCES-50294 disc folder for the S-7 and R-1 replay regressions")
     function(add_disc_replay_test case_id disc)
         add_test(NAME pcsx2_disc_${case_id} COMMAND python3 "${GT3PC_ROOT}/tools/verify_disc_replay.py"
-            "${disc}" --binary $<TARGET_FILE:gt3pc_vk> --case "${case_id}")
+            "${disc}" --binary $<TARGET_FILE:gt3pc_vk> --case "${case_id}" ${GT3PC_REPLAY_PROBE})
         set_tests_properties(pcsx2_disc_${case_id} PROPERTIES LABELS retail RUN_SERIAL TRUE TIMEOUT 120
-            ENVIRONMENT "SDL_VIDEO_DRIVER=kmsdrm;SDL_AUDIO_DRIVER=dummy")
+            ENVIRONMENT "${GT3PC_RETAIL_TEST_ENVIRONMENT}")
     endfunction()
     if(GT3PC_TEST_PAL_DISC)
         add_disc_replay_test(pal_s8 "${GT3PC_TEST_PAL_DISC}")
         add_disc_replay_test(pal_tt1 "${GT3PC_TEST_PAL_DISC}")
-        add_test(NAME pcsx2_pal_s7 COMMAND python3 "${GT3PC_ROOT}/tools/verify_pal_demo.py"
-            "${GT3PC_TEST_PAL_DISC}" --binary $<TARGET_FILE:gt3pc_vk>)
-        add_test(NAME pcsx2_pal_r1 COMMAND python3 "${GT3PC_ROOT}/tools/verify_pal_demo.py"
-            "${GT3PC_TEST_PAL_DISC}" --binary $<TARGET_FILE:gt3pc_vk> --demo R-1)
-        set_tests_properties(pcsx2_pal_s7 pcsx2_pal_r1 PROPERTIES LABELS retail RUN_SERIAL TRUE TIMEOUT 120
-            ENVIRONMENT "SDL_VIDEO_DRIVER=kmsdrm;SDL_AUDIO_DRIVER=dummy")
+        # GDB starts these two demonstrations from the licence menu's own code.
+        if(NOT GT3PC_MACOS)
+            add_test(NAME pcsx2_pal_s7 COMMAND python3 "${GT3PC_ROOT}/tools/verify_pal_demo.py"
+                "${GT3PC_TEST_PAL_DISC}" --binary $<TARGET_FILE:gt3pc_vk>)
+            add_test(NAME pcsx2_pal_r1 COMMAND python3 "${GT3PC_ROOT}/tools/verify_pal_demo.py"
+                "${GT3PC_TEST_PAL_DISC}" --binary $<TARGET_FILE:gt3pc_vk> --demo R-1)
+            set_tests_properties(pcsx2_pal_s7 pcsx2_pal_r1 PROPERTIES LABELS retail RUN_SERIAL TRUE TIMEOUT 120
+                ENVIRONMENT "${GT3PC_RETAIL_TEST_ENVIRONMENT}")
+        endif()
     endif()
 
     set(GT3PC_TEST_DISC "" CACHE PATH "Installed US v1.10 disc for the PCSX2 S-5 regression")
@@ -142,7 +179,9 @@ if(BUILD_TESTING)
         file(STRINGS "${GT3PC_TEST_DISC}/gt3pc_install.txt" replay_image REGEX "^image ")
         if(replay_image)
             add_disc_replay_test(us_a1 "${GT3PC_TEST_DISC}")
-            add_disc_replay_test(menu_ia4 "${GT3PC_TEST_DISC}")
+            if(NOT GT3PC_MACOS) # GDB chooses the menu's event
+                add_disc_replay_test(menu_ia4 "${GT3PC_TEST_DISC}")
+            endif()
         endif()
         add_disc_replay_test(bundled_tt1 "${GT3PC_TEST_DISC}")
         add_disc_replay_test(bundled_b4 "${GT3PC_TEST_DISC}")
@@ -161,8 +200,17 @@ if(BUILD_TESTING)
         add_test(NAME pcsx2_software_s5 COMMAND "${Python3_EXECUTABLE}" "${GT3PC_ROOT}/tools/verify_pcsx2_replay.py"
             "${GT3PC_TEST_DISC}" "${GT3PC_PCSX2_S5_VIDEO}" --binary $<TARGET_FILE:gt3pc_vk> ${capture_args})
         set_tests_properties(pcsx2_software_s5 PROPERTIES LABELS retail RUN_SERIAL TRUE TIMEOUT 300
-            ENVIRONMENT "SDL_VIDEO_DRIVER=kmsdrm;SDL_AUDIO_DRIVER=dummy")
+            ENVIRONMENT "${GT3PC_RETAIL_TEST_ENVIRONMENT}")
     endif()
 endif()
 
-include(${GT3PC_ROOT}/cmake/linux-install.cmake)
+gt3_ee_address_targets(gt3_linux_host gt3_platform_vk gt3_media_vk gt3_render_vk gt3_vulkan gt3_sound_native
+    gt3_strip_builder gt3pc_vk gt3launcher schedtest vulkan_test pssdump sndgame_driver sndgame
+    controller_tick_test car_box_pose_test model_draw_test replay_camera_test meter_packet_test linux_host_test
+    model_layers_test strip_builder_test wheel_geometry_test asset_view_test vulkan_texture_key_test)
+
+if(GT3PC_MACOS)
+    include(${GT3PC_ROOT}/cmake/macos-install.cmake)
+else()
+    include(${GT3PC_ROOT}/cmake/linux-install.cmake)
+endif()

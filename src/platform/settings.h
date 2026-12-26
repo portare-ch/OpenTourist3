@@ -388,7 +388,7 @@ void save_window(int x, int y, int w, int h);
 /* [Display] Mode, changed in the game (the settings menu's SCREEN MODE,
  * which switches the window to it too), written to gt3pc.ini at once. */
 void set_display_mode(DisplayMode m);
-#ifdef __linux__
+#ifdef GT3PC_UNIX
 void set_output_refresh(int hz);
 #endif
 /* [Display] MenuAspect=original | stretch: the menus (every frame without a
@@ -700,7 +700,7 @@ void set_replay_depth_of_field(ReplayDepthOfField d);
  * auto | ks | wasapi; PC (2026-11-15, user request) wasapi by default (was
  * auto). */
 enum class AudioOutput { automatic, ks, wasapi };
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 constexpr int kAudioOutputCount = 1;
 #else
 constexpr int kAudioOutputCount = 3;

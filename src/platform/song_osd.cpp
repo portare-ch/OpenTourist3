@@ -46,7 +46,7 @@ bool live()
  * and signs spelled out, anything else '?'. */
 std::string fold(const char *text)
 {
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     return text ? text : ""; // The native panel font accepts UTF-8 directly.
 #else
     std::string out;

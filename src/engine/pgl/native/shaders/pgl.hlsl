@@ -428,6 +428,114 @@ PsIn vs_vu1_direct(Vu1In i)
 {
     return project_vu1(vs_vu1(i));
 }
+
+#ifdef VU1_PULL
+/* PC (macOS, 2026-12-26): the clipper in the vertex stage.  Metal has no
+ * geometry stage; a driver that offers one runs it as a compute pass between
+ * the draws, which more than halved the frame rate of a replay on Apple
+ * silicon.  Here the draw has 21 vertices for every triangle - the clipper's
+ * most, the seven triangles of a nonagon - and no vertex or index buffer:
+ * each vertex reads its triangle's three indices and their vertices from the
+ * frame's upload buffers (gt3vif::Vertex as 18 words from word pad1 of
+ * pullVertices; the indices from word pad2 of pullIndices), lights them as
+ * vs_vu1 does and returns its corner of gs_vu1's output, or one point for
+ * every corner of a triangle the clipper does not emit. */
+[[vk::binding(0, 1)]] StructuredBuffer<uint> pullVertices;
+[[vk::binding(1, 1)]] StructuredBuffer<uint> pullIndices;
+struct Vu1PullIn {
+    float4 inst0 : INST0;    float4 inst1 : INST1;    float4 inst2 : INST2;
+    float4 inst3 : INST3;
+    uint vid : SV_VertexID;
+};
+float3 pull_float3(uint at)
+{
+    return asfloat(uint3(pullVertices[at], pullVertices[at + 1], pullVertices[at + 2]));
+}
+uint4 pull_bytes(uint at)
+{
+    uint c = pullVertices[at];
+    return uint4(c & 255, (c >> 8) & 255, (c >> 16) & 255, c >> 24);
+}
+Vu1In pull_vertex(Vu1PullIn i, uint index)
+{
+    uint at = (uint)pad1 + index * 18;
+    Vu1In v;
+    v.pos = pull_float3(at);
+    v.pos2 = pull_float3(at + 3);
+    v.nrm = pull_float3(at + 6);
+    v.nrm2 = pull_float3(at + 9);
+    v.st = asfloat(uint2(pullVertices[at + 12], pullVertices[at + 13]));
+    v.st2 = asfloat(uint2(pullVertices[at + 14], pullVertices[at + 15]));
+    v.rgba = pull_bytes(at + 16);
+    v.rgba2 = pull_bytes(at + 17);
+    v.inst0 = i.inst0;
+    v.inst1 = i.inst1;
+    v.inst2 = i.inst2;
+    v.inst3 = i.inst3;
+    v.batch = 0;
+    v.vid = index;
+    return v;
+}
+PsIn vs_vu1_clip(Vu1PullIn i)
+{
+    const uint slot = i.vid % 21;
+    const uint piece = slot / 3, corner = slot % 3;
+    const uint first = (uint)pad2 + (i.vid / 21) * 3;
+    Vu1Clip t[3];
+    [unroll] for (int c = 0; c < 3; c++)
+        t[c] = vs_vu1(pull_vertex(i, pullIndices[first + c]));
+    PsIn none = (PsIn)0;
+    none.pos = float4(0, 0, 0, 1);
+
+    /* (gs_vu1's tests and clipper, each line as there) */
+    bool inside = true;
+    [unroll] for (int k = 0; k < 6; k++) {
+        float d0 = clip_dist(t[0].pc, k), d1 = clip_dist(t[1].pc, k), d2 = clip_dist(t[2].pc, k);
+        if (d0 < 0 && d1 < 0 && d2 < 0)
+            return none;
+        if (d0 < 0 || d1 < 0 || d2 < 0)
+            inside = false;
+    }
+    if (inside) {
+        if (piece != 0)
+            return none;
+        return project_vu1(t[corner]);
+    }
+
+    Vu1Clip poly[9], next[9];
+    [unroll] for (int z = 0; z < 9; z++) {
+        poly[z] = t[0];
+        next[z] = t[0];
+    }
+    poly[1] = t[1];
+    poly[2] = t[2];
+    int n = 3;
+    [unroll] for (int p = 0; p < 6; p++) {
+        int m = 0;
+        for (int e = 0; e < n; e++) {
+            Vu1Clip a = poly[e];
+            Vu1Clip b = poly[e + 1 < n ? e + 1 : 0];
+            float da = clip_dist(a.pc, p), db = clip_dist(b.pc, p);
+            if (da >= 0)
+                next[m++] = a;
+            if ((da >= 0) != (db >= 0))
+                next[m++] = clip_lerp(a, b, da / (da - db));
+        }
+        n = m;
+        for (int j = 0; j < n; j++)
+            poly[j] = next[j];
+        if (n < 3)
+            return none;
+    }
+    if (t[0].flat != 0)
+        for (int f = 0; f < n; f++)
+            poly[f].color = t[0].color;
+    /* the fan's triangle `piece': poly[0], poly[piece + 1], poly[piece + 2] */
+    if ((int)piece + 2 >= n)
+        return none;
+    return project_vu1(poly[corner == 0 ? 0 : piece + corner]);
+}
+#endif
 #endif
 
 /* ---- Full-screen passes ------------------------------------------------- */

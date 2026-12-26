@@ -1,4 +1,5 @@
 #include "engine/pgl/native/pgl_commands.h"
+#include "platform/ee_address.h"
 #include "engine/pgl/native/gs_tex1.h"
 #include <algorithm>
 #include <cstring>
@@ -61,7 +62,7 @@ bool CmdList::addTex1(const void *image, uint32_t base, gt3::AssetView file, std
     auto table = [&](uint32_t address, size_t bytes) {
         if (file.data)
             return file.resolve(image, header.self, address, bytes);
-        return reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(address));
+        return ee_address::pointer<const uint8_t>(address);
     };
     size_t textureBytes = header.textureBytes();
     size_t uploadBytes = header.uploadBytes();

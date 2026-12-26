@@ -478,7 +478,7 @@ const char *monitor_value(int v)
 /* The screen mode: the window's (Alt+Enter's too); set, the settings' as
  * well (the game starts in it) */
 int screen_get() { return (int)window::mode(); }
-#ifdef __linux__
+#ifdef GT3PC_UNIX
 void output_rate_text(char *out, size_t n)
 {
     const int requested = settings::display().refresh;
@@ -641,7 +641,7 @@ int audio_out_get() { return (int)settings::audio_output(); }
 void audio_out_set(int v) { settings::set_audio_output((settings::AudioOutput)v); }
 const char *audio_out_value(int v)
 {
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     static const char *const names[settings::kAudioOutputCount] = {"SDL SYSTEM DEFAULT"};
 #else
     static const char *const names[settings::kAudioOutputCount] = {N_("AUTO"), N_("LOW LATENCY KERNEL STREAMING"), "WINDOWS WASAPI"};
@@ -1386,7 +1386,7 @@ const char kFfbLossHelp[] = N_("FOR A WHEEL WHOSE FORCES STOP PARTWAY INTO A RAC
  * and the longest line of them all) */
 const Item kItems[] = {
     {0, N_("DISPLAY"), N_("SCREEN MODE, MENU ASPECT, VERTICAL SYNC, FRAME RATE\nAND FRAME TIMES."), kCategory},
-#if !defined(__linux__)
+#if !defined(GT3PC_UNIX)
     {1, N_("SCREEN MODE"), N_("WINDOWED: A RESIZABLE WINDOW.\nBORDERLESS: A WINDOW COVERING THE MONITOR.\nFULLSCREEN: EXCLUSIVE, THE MONITOR'S DISPLAY MODE."),
      3, screen_get, screen_set, screen_value},
 #else
@@ -1501,7 +1501,7 @@ const Item kItems[] = {
     {2, N_("MENU SOUND EFFECTS"), N_("THE MENUS' SOUNDS: CURSOR, DECIDE, CANCEL.\nENTER: 100%."), VOLUME(menuSe)},
     {2, N_("RACE SOUND EFFECTS"), N_("A RACE'S CARS AND COURSE. ENTER: 100%."), VOLUME(raceSe)},
     {2, N_("REPLAY SOUND EFFECTS"), N_("A REPLAY'S CARS AND COURSE. ENTER: 100%."), VOLUME(replaySe)},
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     {1, N_("AUDIO OUTPUT"), "USES THE SYSTEM'S DEFAULT AUDIO DEVICE.\nFOLLOWS DEVICE CHANGES THROUGH SDL.",
 #else
     {1, N_("AUDIO OUTPUT"), N_("KS: DIRECT-TO-DRIVER AUDIO, BEST LATENCY.\nOTHER PROGRAMS MAY NOT HAVE AUDIO\nIF YOUR AUDIO DEVICE IS NOT SHAREABLE.\nWASAPI: NORMAL WINDOWS WASAPI, WORSE AUDIO LATENCY\nAUTO: TRIES KS, ELSE WASAPI."),
@@ -1743,9 +1743,9 @@ int parent(int i)
  * COURSE) is on. */
 bool visible(int i)
 {
-#ifdef __linux__
-    if (kItems[i].get == screen_get && !window::uses_wayland()) return false;
-    if (kItems[i].text == output_rate_text && window::uses_wayland()) return false;
+#ifdef GT3PC_UNIX
+    if (kItems[i].get == screen_get && !window::uses_desktop()) return false;
+    if (kItems[i].text == output_rate_text && window::uses_desktop()) return false;
 #endif
     for (int p = parent(i); p >= 0; p = parent(p)) {
         const Item &it = kItems[p];

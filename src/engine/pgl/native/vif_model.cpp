@@ -15,6 +15,7 @@
  *      the vertex format converters (VU1 0x009 / 0x015 / 0x02B) and the
  *      lighting mode take them; the strips become triangles. */
 #include "engine/pgl/native/vif_model.h"
+#include "platform/ee_address.h"
 
 #include <cstdarg>
 #include <cstdio>
@@ -639,13 +640,13 @@ const uint8_t *ModelView::packet(VifPartRecord part) const
 {
     if (file_.data)
         return file_.resolve(table_, header_.self, part.data, static_cast<size_t>(part.qwc) * 16);
-    // A high-address strip builder leaves the header's offset in self.
+    // A strip builder beyond the EE address words' reach leaves the header's offset in self.
     // Its blocks occupy exactly that many bytes immediately before the table.
-    if (reinterpret_cast<uintptr_t>(table_) > UINT32_MAX && header_.self) {
+    if (!ee_address::in_reach(table_) && header_.self) {
         gt3::AssetView blocks{table_ - header_.self, header_.self};
         return blocks.at(part.data, static_cast<size_t>(part.qwc) * 16);
     }
-    return reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(part.data));
+    return ee_address::pointer<const uint8_t>(part.data);
 }
 
 template<class Resolve>

@@ -1,17 +1,23 @@
 #include "engine/pgl/native/vif_model.h"
 #include "game/race/display/T160_race_meters.h"
+#include "beyond_reach.h"
 #include <cstdio>
 #include <cstring>
+#include <new>
 
-// Use the ordinary process stack. This places the dial and its packets above
-// 4 GiB on x64, independently of the low arena used for disc records.
+// Place the dial and its packets where no EE address word reaches,
+// independently of the arena used for disc records: the ordinary process
+// stack on x64 Linux, above 4 GiB.
 int main()
 {
-    RaceRoundMeter meter;
+    beyond_reach::Storage<RaceRoundMeter> storage;
+    if (!storage.object)
+        return 1;
+    RaceRoundMeter &meter = *new (storage.object) RaceRoundMeter;
     meter.setScaleColor(0x80706050, 0x400000ff);
     const auto start = reinterpret_cast<uintptr_t>(meter.dialData);
-    if (sizeof(uintptr_t) > 4 && start <= UINT32_MAX) {
-        std::fprintf(stderr, "Expected the x64 meter on a native high-address stack\n");
+    if (sizeof(uintptr_t) > 4 && ee_address::in_reach(meter.dialData)) {
+        std::fprintf(stderr, "Expected the 64-bit meter beyond the reach of an EE address word\n");
         return 1;
     }
     alignas(16) u32 words[8]{};
@@ -39,7 +45,7 @@ int main()
         if (limit < buffer || limit + view.tableBytes() > start + sizeof(meter.dialData) ||
             limit + view.tableBytes() > buffer + 0x1800)
             return 1;
-        if (limit > UINT32_MAX && view.packet({view.header().self, 1, 0}))
+        if (!ee_address::in_reach(meter.dialPacket) && view.packet({view.header().self, 1, 0}))
             return 1;  // The generated VIF payload ends at the header.
         for (int i = 0; i < view.header().nParts; ++i) {
             auto part = view.part(i);

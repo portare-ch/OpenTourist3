@@ -10,6 +10,9 @@ inline const char *video_driver()
     const char *driver = SDL_GetHint(SDL_HINT_VIDEO_DRIVER);
     if (driver && *driver)
         return driver;
+#if defined(__APPLE__)
+    return "cocoa";
+#endif
     const char *session = std::getenv("XDG_SESSION_TYPE");
     const char *display = std::getenv("WAYLAND_DISPLAY");
     const char *socket = std::getenv("WAYLAND_SOCKET");

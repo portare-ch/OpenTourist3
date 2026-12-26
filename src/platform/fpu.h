@@ -10,14 +10,46 @@
 #pragma once
 
 #include <float.h>
-#if defined(__linux__)
+#if defined(GT3PC_UNIX) && defined(__aarch64__)
+#include <arm_acle.h>
+#elif defined(GT3PC_UNIX)
 #include <fpu_control.h>
 #include <xmmintrin.h>
 #endif
 
 namespace fpu {
 
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
+#if defined(__aarch64__)
+// FPCR: bits 22-23 select the rounding (3: toward zero), bit 24 flushes
+// denormal operands and results to zero. No exception traps.
+inline constexpr unsigned int kDefaultMode = 0;
+inline constexpr unsigned int kGameModeBits = 0x01c00000u;
+inline unsigned int mode()
+{
+    return (unsigned int)__arm_rsr64("FPCR");
+}
+inline void set_mode(unsigned int value)
+{
+    __arm_wsr64("FPCR", value);
+}
+inline void set_game_mode()
+{
+    set_mode((mode() & ~0x00c00000u) | 0x01c00000u);
+}
+// A spin wait's hint to the processor.
+inline void pause()
+{
+    __yield();
+}
+#else
+inline constexpr unsigned int kDefaultMode = 0x1f80037fu;
+// What set_game_mode adds to mode(): x87 truncation; SSE truncation, flush-to-zero, denormals-are-zero.
+inline constexpr unsigned int kGameModeBits = 0xe0400c00u;
+inline void pause()
+{
+    _mm_pause();
+}
 // Keep both units: SSE handles normal arithmetic, but library code can
 // still use x87. Packing their control words also lets callbacks restore
 // the precise mode of their caller.
@@ -40,9 +72,10 @@ inline void set_game_mode()
     value |= 0xffc00000u; // SSE: exceptions masked, truncate, flush/DAZ.
     set_mode(value);
 }
+#endif
 class DefaultFpuMode {
 public:
-    DefaultFpuMode() : saved_(mode()) { set_mode(0x1f80037fu); }
+    DefaultFpuMode() : saved_(mode()) { set_mode(kDefaultMode); }
     ~DefaultFpuMode() { set_mode(saved_); }
     DefaultFpuMode(const DefaultFpuMode &) = delete;
     DefaultFpuMode &operator=(const DefaultFpuMode &) = delete;

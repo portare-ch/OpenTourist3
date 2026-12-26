@@ -5,7 +5,7 @@
 #include "platform/ui_text_check.h"           /* the rule a translation keeps (tools/lang_sync's too) */
 
 #include <windows.h>
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 #include "platform/linux/host.h"
 #include <fstream>
 #include <iterator>
@@ -207,9 +207,11 @@ const Catalogue *load(int lang)
         for (; code[i] != '\0' && i + 1 < sizeof(name); i++)
             name[i] = (char)toupper((unsigned char)code[i]);
         name[i] = '\0';
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
         std::ifstream stream(linux_host::exe_folder()+"lang/"+code+".po",std::ios::binary);
         if(!stream){stream.clear();stream.open(linux_host::exe_folder()+"../share/gt3pc/lang/"+code+".po",std::ios::binary);}
+        // (a macOS application bundle: Contents/Resources beside Contents/MacOS)
+        if(!stream){stream.clear();stream.open(linux_host::exe_folder()+"../Resources/lang/"+code+".po",std::ios::binary);}
         if(stream) {
             std::string bytes((std::istreambuf_iterator<char>(stream)),std::istreambuf_iterator<char>());
             parse(*c,bytes.data(),bytes.size(),code);c->present=true;
@@ -282,7 +284,7 @@ const wchar_t *native_name_w(int lang)
 
 int windows_language()
 {
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     const char *locale=getenv("LC_ALL");
     if(!locale || !*locale)locale=getenv("LC_MESSAGES");
     if(!locale || !*locale)locale=getenv("LANG");
@@ -349,7 +351,7 @@ std::string trf(const char *english, ...)
     const char *f = ui_text::tr(english);
     va_list ap;
     va_start(ap, english);
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     const int n = vsnprintf(nullptr,0,f,ap);
 #else
     const int n = _vscprintf(f, ap);
@@ -367,7 +369,7 @@ std::string trf(const char *english, ...)
 std::wstring trf(const wchar_t *english, ...)
 {
     const wchar_t *f = ui_text::tr(english);
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
     // MSVC's wide printf treats %s as wchar_t*. POSIX requires %ls.
     std::wstring format;
     bool conversion=false,length=false;

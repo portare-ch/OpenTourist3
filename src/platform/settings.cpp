@@ -106,7 +106,7 @@ const char *const kAaNames[kAntiAliasingCount] = {"off",   "fxaa",  "msaa2", "ms
                                                   "msaa8", "agss2", "agss4", "agss8"};     /* (PC 2026-11-15: AGSS) */
 
 const char kAudio[] = "Audio";
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 const char *const kAudioNames[kAudioOutputCount] = {"auto"};
 std::atomic<int> g_audioOut{(int)AudioOutput::automatic};
 #else
@@ -644,7 +644,7 @@ void load()
         char out[16] = "", buf[32] = "";
         /* PC (2026-11-15, user request: "Audio Output: Windows Wasapi is the
          * default"): no key, or a value not known, wasapi (was auto) */
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
         GetPrivateProfileStringA(kAudio, "Output", "auto", out, sizeof(out), ini_path().c_str());
         int v = (int)AudioOutput::automatic;
 #else
@@ -2435,7 +2435,7 @@ void set_interface_language(int lang)
     pclog::write("settings: interface language %s (%s)", ui_text::value(lang), ui_text::code(ui_text::language()));
 }
 
-#ifdef __linux__
+#ifdef GT3PC_UNIX
 void set_output_refresh(int hz)
 {
     if (hz >= 0 && hz != g_display.refresh) {

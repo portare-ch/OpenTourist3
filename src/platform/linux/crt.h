@@ -5,7 +5,11 @@
 #include <cstdlib>
 #include <cwchar>
 #include <cwctype>
+#if defined(__aarch64__)
+#include "platform/linux/compat/intrin.h"   // (the x86 names the sources use, on arm64)
+#else
 #include <x86intrin.h>
+#endif
 #define _stricmp strcasecmp
 #define _strnicmp strncasecmp
 #define _wcsicmp wcscasecmp

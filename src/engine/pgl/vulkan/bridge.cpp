@@ -29,7 +29,7 @@
 #include <mutex>
 #include <set>
 #include <unordered_map>
-#include <x86intrin.h>
+#include "platform/linux/compat/intrin.h"
 
 namespace pglr {
 namespace {

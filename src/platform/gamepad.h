@@ -51,7 +51,7 @@ bool init();
 /* Stops the motors and the thread. */
 void shutdown();
 
-#if defined(__linux__)
+#if defined(GT3PC_UNIX)
 /* Refresh SDL before the game takes this tick's accumulated taps and axes. */
 void sample_for_tick();
 #endif
