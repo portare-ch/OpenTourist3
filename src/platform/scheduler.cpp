@@ -20,6 +20,9 @@
 
 #if defined(GT3PC_UNIX)
 #include "platform/fpu.h"
+#if defined(__APPLE__)
+#include "platform/macos/host_macos.h"
+#endif
 #include <pthread.h>
 #if defined(GT3PC_X64_GAME)
 #include "platform/ee_address.h"
@@ -145,7 +148,9 @@ Thread g_threads[kMaxThreads];
 Sema g_semas[kMaxSemas];
 std::deque<int> g_ready[kPriorities];
 int  g_running = 0;
-bool g_needResched = false;
+/* Written under g_mtx; preempt_point looks at it without the lock, so it is
+ * atomic. A look that misses a fresh request finds it at the next one. */
+std::atomic<bool> g_needResched{false};
 
 IntrLock g_intr;
 std::mutex g_hmtx;                          /* handlers and alarms */
@@ -268,7 +273,7 @@ void make_ready(Thread &t)
         if (!tl_inInterrupt)
             dispatch(pop_best());
     } else if (t.prio < g_threads[g_running].prio) {
-        g_needResched = true;
+        g_needResched.store(true, std::memory_order_relaxed);
     }
 }
 
@@ -302,7 +307,7 @@ void reschedule(std::unique_lock<std::mutex> &lk)
     Thread *self = tl_self;
     if (!self || g_running != self->id)
         return;
-    g_needResched = false;
+    g_needResched.store(false, std::memory_order_relaxed);
     if (self->status == ST_RUN) {
         int best = peek_best();
         if (best == 0 || g_threads[best].prio >= self->prio)
@@ -630,6 +635,11 @@ unsigned __stdcall timer_thread(void *)
                                           TIMER_ALL_ACCESS);
     if (!timer)
         timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+#elif defined(__APPLE__)
+    // An ordinary macOS thread wakes from a timed wait up to 2.7 ms late:
+    // every vblank and every DelayThread end comes from this thread.
+    if (!macos_host::precise_thread(0.0005))
+        pclog::write("sched: the timer thread keeps ordinary wake-ups: vblanks may come late");
 #endif
     double nextStart = now_seconds() + kVblankPeriod;
     double nextEnd = 1e30;
@@ -900,7 +910,7 @@ int change_priority(int tid, int priority, bool dispatch)
         t->prio = priority;
         g_ready[priority].push_back(t->id);
         if (g_running && priority < g_threads[g_running].prio)
-            g_needResched = true;
+            g_needResched.store(true, std::memory_order_relaxed);
     } else {
         t->prio = priority;
     }
@@ -1325,7 +1335,7 @@ int release_alarm(int id)
 void preempt_point()
 {
     /* not inside a DI section: no interrupt preempts there on the EE */
-    if (!g_needResched || !tl_self || tl_self->diCount != 0)
+    if (!g_needResched.load(std::memory_order_relaxed) || !tl_self || tl_self->diCount != 0)
         return;
     std::unique_lock<std::mutex> lk(g_mtx);
     reschedule(lk);

@@ -10,6 +10,9 @@
 #include <fstream>
 #include <iterator>
 #endif
+#if defined(__APPLE__)
+#include "platform/macos/host_macos.h"
+#endif
 
 #include <atomic>
 #include <cctype>
@@ -289,6 +292,13 @@ int windows_language()
     if(!locale || !*locale)locale=getenv("LC_MESSAGES");
     if(!locale || !*locale)locale=getenv("LANG");
     if(locale)for(int i=0;i<kCount;i++)if(strncmp(locale,kLangs[i].code,2)==0)return i;
+#if defined(__APPLE__)
+    // An application opened from the Finder has no locale variables: the
+    // system's own list of the user's languages, the preferred first.
+    if(!locale || !*locale)
+        for(const auto &code:macos_host::preferred_languages())
+            for(int i=0;i<kCount;i++)if(strncmp(code.c_str(),kLangs[i].code,2)==0)return i;
+#endif
     return kEnglish;
 #else
     const WORD primary = PRIMARYLANGID(GetUserDefaultUILanguage());

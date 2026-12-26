@@ -1,6 +1,9 @@
 #include "platform/macos/host_macos.h"
 
+#include <CoreFoundation/CoreFoundation.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
 #include <mach-o/dyld.h>
 #include <sys/event.h>
 #include <unistd.h>
@@ -46,6 +49,40 @@ void memory_megabytes(unsigned long *virtualSize, unsigned long *resident)
         return;
     *virtualSize = (unsigned long)(info.virtual_size >> 20);
     *resident = (unsigned long)(info.resident_size >> 20);
+}
+
+std::vector<std::string> preferred_languages()
+{
+    std::vector<std::string> codes;
+    CFArrayRef languages = CFLocaleCopyPreferredLanguages();
+    if (!languages)
+        return codes;
+    for (CFIndex i = 0; i < CFArrayGetCount(languages); ++i) {
+        char code[64];
+        auto language = static_cast<CFStringRef>(CFArrayGetValueAtIndex(languages, i));
+        if (CFStringGetCString(language, code, sizeof(code), kCFStringEncodingUTF8))
+            codes.emplace_back(code);
+    }
+    CFRelease(languages);
+    return codes;
+}
+
+bool precise_thread(double work)
+{
+    mach_timebase_info_data_t timebase;
+    if (mach_timebase_info(&timebase) != KERN_SUCCESS || timebase.numer == 0)
+        return false;
+    const auto ticks = [&](double seconds) {
+        return static_cast<uint32_t>(seconds * 1e9 * timebase.denom / timebase.numer);
+    };
+    // No fixed period: the next event's time differs from wake-up to wake-up.
+    thread_time_constraint_policy_data_t policy{0, ticks(work), ticks(2 * work), TRUE};
+    const mach_port_t self = mach_thread_self();
+    const kern_return_t result = thread_policy_set(self, THREAD_TIME_CONSTRAINT_POLICY,
+                                                   reinterpret_cast<thread_policy_t>(&policy),
+                                                   THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+    mach_port_deallocate(mach_task_self(), self);
+    return result == KERN_SUCCESS;
 }
 
 bool wait_for_exit(int pid, int milliseconds)

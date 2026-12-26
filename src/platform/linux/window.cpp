@@ -171,6 +171,9 @@ bool create(const char *title)
     if (g_desktop) {
         flags |= SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
         if (d.mode != settings::DisplayMode::windowed) flags |= SDL_WINDOW_FULLSCREEN;
+        // GT3PC_WINDOW_HIDDEN=1: an automated run draws into a window the desktop never shows.
+        if (const char *hidden = getenv("GT3PC_WINDOW_HIDDEN"); hidden && atoi(hidden))
+            flags = (flags & ~SDL_WINDOW_FULLSCREEN) | SDL_WINDOW_HIDDEN;
     }
     g_window=SDL_CreateWindow(title,g_desktop ? d.windowW : desktop->w,g_desktop ? d.windowH : desktop->h,flags);
     if(!g_window) {pclog::write("SDL window: %s",SDL_GetError());return false;}
@@ -223,15 +226,19 @@ int run_message_loop()
     double limit=0;
     if(auto value=getenv("GT3PC_RUN_FOR"))limit=strtod(value,nullptr);
     const auto started=std::chrono::steady_clock::now();bool capture=false;
-    struct Pulse {double at;int key;bool down=false,up=false;};
+    // GT3PC_TEST_KEYS: "seconds:key" taps a key, "seconds:key:held" holds it that many seconds.
+    struct Pulse {double at;int key;double held=0.2;bool down=false,up=false;};
     std::vector<Pulse> pulses;
     if(limit>0)if(auto value=getenv("GT3PC_TEST_KEYS")){
         std::string sequence=value;size_t at=0;
         while(at<sequence.size()){
             auto end=sequence.find(',',at);auto part=sequence.substr(at,end==sequence.npos?end:end-at);
             auto split=part.find(':');
-            if(split!=part.npos){auto code=SDL_GetScancodeFromName(part.substr(split+1).c_str());
-                int key=linux_host::virtual_key(code);if(key)pulses.push_back({strtod(part.c_str(),nullptr),key});}
+            if(split!=part.npos){
+                auto name=part.substr(split+1);double held=0.2;
+                if(auto hold=name.find(':');hold!=name.npos){held=strtod(name.c_str()+hold+1,nullptr);name.resize(hold);}
+                auto code=SDL_GetScancodeFromName(name.c_str());
+                int key=linux_host::virtual_key(code);if(key)pulses.push_back({strtod(part.c_str(),nullptr),key,held});}
             if(end==sequence.npos)break;at=end+1;
         }
     }
@@ -259,7 +266,7 @@ int run_message_loop()
             double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
             for(auto &pulse:pulses){
                 if(!pulse.down && elapsed>=pulse.at){key_event(pulse.key,true,false,SDL_KMOD_NONE);pulse.down=true;}
-                if(pulse.down && !pulse.up && elapsed>=pulse.at+0.2){key_event(pulse.key,false,false,SDL_KMOD_NONE);pulse.up=true;}
+                if(pulse.down && !pulse.up && elapsed>=pulse.at+pulse.held){key_event(pulse.key,false,false,SDL_KMOD_NONE);pulse.up=true;}
             }
             if(!capture && getenv("GT3PC_CAPTURE_ON_EXIT") && elapsed>=std::max(0.0,limit-2.0)){
                 screenshot::request();capture=true;
