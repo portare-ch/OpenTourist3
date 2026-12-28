@@ -9,6 +9,8 @@ Open Tourist 3 for Linux x86-64
 
   OpenTourist3.AppImage --disc "/path/to/game.iso" --play
   OpenTourist3.AppImage --install "/path/to/game.iso"
+  OpenTourist3.AppImage --add-songs "/path/to/other disc.iso"
+  OpenTourist3.AppImage --songs
   OpenTourist3.AppImage --video-info
   OpenTourist3.AppImage --renderer-test
 
@@ -17,7 +19,7 @@ as the only argument to register it and play. Launch without arguments to
 play the registered disc again. Settings and saves use your XDG directories.
 HELP
         exit 0 ;;
-    --disc|--install|--play|--data-root)
+    --disc|--install|--play|--data-root|--add-songs|--songs)
         exec "$bindir/gt3launcher" "$@" ;;
 esac
 if [ "$#" -eq 1 ] && [ -f "$1" ]; then

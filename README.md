@@ -26,8 +26,8 @@ You need a **Vulkan 1.4 graphics driver** and either a **Wayland desktop** or an
 Download the **Linux x86-64 AppImage** from the [latest release](https://github.com/portare-ch/OpenTourist3/releases/latest). In your download folder, run the following, replacing the filename with the version you downloaded:
 
 ```sh
-chmod +x OpenTourist3-0.1.3-x86_64.AppImage
-./OpenTourist3-0.1.3-x86_64.AppImage --disc "/path/to/game.iso" --play
+chmod +x OpenTourist3-0.1.4-x86_64.AppImage
+./OpenTourist3-0.1.4-x86_64.AppImage --disc "/path/to/game.iso" --play
 ```
 
 Use a `.chd` path instead for a CHD image. After the first launch, run the AppImage without arguments. Keep the disc image at its registered path.
@@ -40,7 +40,9 @@ The USA disc has 25 race songs and the European disc 17. Five are on both. With 
 gt3launcher --add-songs "/path/to/other disc.iso"
 ```
 
-It copies the race songs the registered version does not have into that version's data folder, about 175 MB from the European disc, and adds them to the end of its race songs with their titles, artists and beat markers. The other image is not needed afterwards. An installed data folder works in place of an image, and `--data <folder>` names another version than the registered one. `--songs` lists the race songs.
+On Linux, the AppImage accepts `--add-songs` and `--songs` directly. Replace `gt3launcher` with `./OpenTourist3-0.1.4-x86_64.AppImage` in the command above.
+
+The launcher copies the race songs the registered version does not have into that version's data folder, about 175 MB from the European disc, and adds them to the end of its race songs with their titles, artists and beat markers. The other image is not needed afterwards. An installed data folder works in place of an image, and `--data <folder>` names another version than the registered one. `--songs` lists the race songs.
 
 In the game, the play list of the Options screen turns each song on or off and plays them in order or shuffled.
 
